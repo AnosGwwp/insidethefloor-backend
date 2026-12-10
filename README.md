@@ -100,6 +100,16 @@ git pull && docker compose up -d --build   # deploy an update
 docker compose exec api node src/tools/set-password.ts member@example.com 'new password'   # reset a forgotten password
 ```
 
+**Export your users** (email, sign-up date, membership status, plan, paid until, renews), as a CSV file you can open in Excel or Google Sheets:
+
+```bash
+docker compose exec -T api node src/tools/export-users.ts > users.csv                    # every account
+docker compose exec -T api node src/tools/export-users.ts --members > members.csv        # active members only
+docker compose exec -T api node src/tools/export-users.ts --emails-only > emails.txt     # just the addresses, one per line
+```
+
+Keep `-T`, or the file gets stray characters. The files hold personal data: download them (`scp root@YOUR-VPS:/path/users.csv .`), then delete them from the VPS.
+
 **Backups:** run this daily, e.g. from `crontab -e` (in cron, `%` must be written as `\%`):
 
 ```bash
