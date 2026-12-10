@@ -15,6 +15,8 @@ export type Config = {
   stripeWebhookSecret: string;
   prices: Record<Plan, string>;
   tradesWebhookSecret: string;
+  /** Lets a trusted partner read the active members' emails (GET /api/members/emails). Empty = endpoint off. */
+  membersApiSecret: string;
 };
 
 const list = (s: string | undefined) =>
@@ -36,6 +38,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || '',
     prices: { yearly: env.STRIPE_PRICE_YEARLY || '', monthly: env.STRIPE_PRICE_MONTHLY || '' },
     tradesWebhookSecret: env.TRADES_WEBHOOK_SECRET || '',
+    membersApiSecret: env.MEMBERS_API_SECRET || '',
   };
 }
 
@@ -48,5 +51,9 @@ export function missingSettings(c: Config): string[] {
   if (!c.prices.monthly) missing.push('STRIPE_PRICE_MONTHLY');
   if (!c.tradesWebhookSecret) missing.push('TRADES_WEBHOOK_SECRET');
   if (c.tradesWebhookSecret && c.tradesWebhookSecret.length < 24) missing.push('TRADES_WEBHOOK_SECRET (min 24 characters)');
+  // Optional, but if set it guards customer emails, so it must be long and different from the trade token.
+  if (c.membersApiSecret && c.membersApiSecret.length < 24) missing.push('MEMBERS_API_SECRET (min 24 characters)');
+  if (c.membersApiSecret && c.membersApiSecret === c.tradesWebhookSecret)
+    missing.push('MEMBERS_API_SECRET (must differ from TRADES_WEBHOOK_SECRET)');
   return missing;
 }

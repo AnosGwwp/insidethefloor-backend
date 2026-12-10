@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type Stripe from 'stripe';
-import { browser, inDays, setup, SITE, subscription, TRADES_SECRET } from './helpers.ts';
+import { createApp } from '../src/app.ts';
+import { loadConfig, missingSettings } from '../src/config.ts';
+import { browser, inDays, MEMBERS_SECRET, setup, SITE, subscription, TRADES_SECRET } from './helpers.ts';
 
 const json = (r: Response): Promise<any> => r.json();
 
@@ -241,6 +243,42 @@ describe('trade feed', () => {
     const body = await json(check);
     assert.equal(body.trades.length, 1);
     assert.ok(body.trades[0].raw, 'the provider sees what it sent');
+  });
+});
+
+describe('members api', () => {
+  const ask = (token?: string) => t.app.request('/api/members/emails', token ? { headers: { authorization: `Bearer ${token}` } } : {});
+
+  it('needs its own token, not the trade token or a member login', async () => {
+    assert.equal((await ask()).status, 401);
+    assert.equal((await ask('wrong')).status, 401);
+    assert.equal((await ask(TRADES_SECRET)).status, 401, 'the trade webhook token cannot read emails');
+    const m = browser(t.app);
+    await m.post('/api/auth/login', { email: 'meta@example.com', password: 'meta password' });
+    assert.equal((await m.get('/api/members/emails')).status, 401, 'a logged-in member cannot read emails');
+  });
+
+  it('lists only people with an active membership', async () => {
+    const res = await ask(MEMBERS_SECRET);
+    assert.equal(res.status, 200);
+    const body = await json(res);
+    // pay@example.com's subscription has ended (earlier test); meta@example.com is a member.
+    assert.deepEqual(body.emails, ['meta@example.com']);
+    assert.equal(body.total, 1);
+    assert.equal(body.members[0].email, 'meta@example.com');
+    assert.ok(body.members[0].paidUntil);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const viaApiKey = await t.app.request('/api/members/emails', { headers: { 'x-api-key': MEMBERS_SECRET } });
+    assert.equal(viaApiKey.status, 200);
+  });
+
+  it('is off when no secret is set, and rejects weak or reused secrets', async () => {
+    const off = createApp({ ...t.deps, config: { ...t.deps.config, membersApiSecret: '' } });
+    assert.equal((await off.request('/api/members/emails', { headers: { authorization: 'Bearer ' } })).status, 503);
+    const base = { STRIPE_SECRET_KEY: 'sk', STRIPE_WEBHOOK_SECRET: 'wh', STRIPE_PRICE_YEARLY: 'p1', STRIPE_PRICE_MONTHLY: 'p2', TRADES_WEBHOOK_SECRET: TRADES_SECRET };
+    assert.deepEqual(missingSettings(loadConfig(base)), []);
+    assert.deepEqual(missingSettings(loadConfig({ ...base, MEMBERS_API_SECRET: 'short' })), ['MEMBERS_API_SECRET (min 24 characters)']);
+    assert.deepEqual(missingSettings(loadConfig({ ...base, MEMBERS_API_SECRET: TRADES_SECRET })), ['MEMBERS_API_SECRET (must differ from TRADES_WEBHOOK_SECRET)']);
   });
 });
 

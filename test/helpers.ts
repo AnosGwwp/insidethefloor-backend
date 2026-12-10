@@ -10,6 +10,7 @@ import type { StripeClient } from '../src/lib/billing.ts';
 export const SITE = 'http://localhost:3000';
 export const WEBHOOK_SECRET = 'whsec_test_secret';
 export const TRADES_SECRET = 'trades-secret-0123456789abcdef';
+export const MEMBERS_SECRET = 'members-secret-0123456789abcdef';
 
 export async function setup() {
   const db = await PGlite.create();
@@ -26,6 +27,7 @@ export async function setup() {
     STRIPE_PRICE_YEARLY: 'price_yearly',
     STRIPE_PRICE_MONTHLY: 'price_monthly',
     TRADES_WEBHOOK_SECRET: TRADES_SECRET,
+    MEMBERS_API_SECRET: MEMBERS_SECRET,
     COOKIE_SECURE: 'false',
   });
 
@@ -65,7 +67,8 @@ export async function setup() {
   };
 
   const logs: unknown[][] = [];
-  const app = createApp({ sql, stripe, config, log: (...a) => logs.push(a) });
+  const deps = { sql, stripe, config, log: (...a: unknown[]) => logs.push(a) };
+  const app = createApp(deps);
 
   async function close() {
     await sql.end({ timeout: 1 });
@@ -80,7 +83,7 @@ export async function setup() {
     return app.request('/api/stripe/webhook', { method: 'POST', body: payload, headers: { 'stripe-signature': header } });
   }
 
-  return { app, sql, fake, logs, close, sendEvent };
+  return { app, sql, fake, logs, close, sendEvent, deps };
 }
 
 /** A browser-like client that keeps the session cookie between calls. */

@@ -5,6 +5,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { loadUser, type AppEnv, type Deps } from './context.ts';
 import { authRoutes } from './routes/auth.ts';
 import { billingRoutes, stripeWebhookRoute } from './routes/billing.ts';
+import { memberRoutes } from './routes/members.ts';
 import { tradeRoutes } from './routes/trades.ts';
 
 export function createApp(deps: Deps) {
@@ -27,6 +28,7 @@ export function createApp(deps: Deps) {
   app.use('/api/*', loadUser(deps));
   app.route('/api/auth', authRoutes(deps));
   app.route('/api/billing', billingRoutes(deps));
+  app.route('/api/members', memberRoutes(deps));
   app.route('/api/trades', tradeRoutes(deps));
 
   app.notFound((c) => c.json({ error: 'Not found.' }, 404));

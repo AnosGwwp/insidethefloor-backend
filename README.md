@@ -23,6 +23,7 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `GET /api/billing/payments` | logged in | payment history |
 | `GET /api/trades?limit&offset&category&q&ticker` | members (or the provider's token) | the trade feed |
 | `POST /api/trades` | provider's token | receive new trades |
+| `GET /api/members/emails` | `MEMBERS_API_SECRET` | emails of everyone with an active membership (for sharing member files). The list is always current: remove access for anyone no longer on it |
 | `POST /api/stripe/webhook` | Stripe (signed) | keeps subscriptions and payments in sync |
 | `GET /api/health` | anyone | `{ ok: true }` if the API and database are up |
 

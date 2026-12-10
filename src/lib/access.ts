@@ -28,3 +28,17 @@ export async function currentSubscription(sql: Sql, userId: string): Promise<Sub
 export async function hasAccess(sql: Sql, userId: string): Promise<boolean> {
   return grantsAccess(await currentSubscription(sql, userId));
 }
+
+/** Everyone who has access right now (same rule as grantsAccess), with the plan and paid-until date. */
+export async function activeMembers(sql: Sql) {
+  return sql<{ email: string; plan: string | null; current_period_end: Date }[]>`
+    SELECT u.email, s.plan, s.current_period_end
+    FROM users u
+    JOIN LATERAL (
+      SELECT plan, current_period_end FROM subscriptions
+      WHERE user_id = u.id AND status IN ('active', 'trialing') AND current_period_end > now()
+      ORDER BY current_period_end DESC
+      LIMIT 1
+    ) s ON true
+    ORDER BY u.email`;
+}
