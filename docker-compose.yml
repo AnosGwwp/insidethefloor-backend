@@ -1,0 +1,42 @@
+# The API and its Postgres database, for the VPS:
+#   docker compose up -d --build
+# HTTPS is handled by the Caddy already installed on the VPS (see Caddyfile in this folder),
+# so nothing here touches ports 80 or 443.
+# A fixed project name keeps these containers, volumes and network separate from any other
+# Docker project on the VPS (without it, Docker would use the folder name "backend").
+name: insidertradingpro
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: insidertradingpro
+      POSTGRES_USER: itp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # No port is opened on the VPS, so this cannot clash with another Postgres there.
+    # Backups and psql go through Docker: docker compose exec db psql -U itp insidertradingpro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U itp -d insidertradingpro"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://itp:${POSTGRES_PASSWORD}@db:5432/insidertradingpro
+      PORT: "8787"
+    # Only the VPS itself can reach this (127.0.0.1); the VPS's Caddy forwards HTTPS traffic to it.
+    ports:
+      - "127.0.0.1:8787:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,37 @@
+// Starts the API: connects to Postgres, applies migrations, listens on PORT.
+import { serve } from '@hono/node-server';
+import Stripe from 'stripe';
+import { createApp } from './app.ts';
+import { loadConfig, missingSettings } from './config.ts';
+import { connect, migrate } from './db.ts';
+import { deleteExpiredSessions } from './lib/sessions.ts';
+
+const config = loadConfig();
+const missing = missingSettings(config);
+if (missing.length) {
+  console.error(`Missing settings in .env: ${missing.join(', ')}`);
+  process.exit(1);
+}
+
+const sql = connect(config.databaseUrl);
+await migrate(sql);
+
+const stripe = new Stripe(config.stripeSecretKey, { maxNetworkRetries: 2, timeout: 20_000 });
+const app = createApp({ sql, stripe, config, log: console.log });
+
+const server = serve({ fetch: app.fetch, port: config.port, hostname: '0.0.0.0' }, (info) =>
+  console.log(`API listening on :${info.port} (site ${config.siteUrl})`),
+);
+
+// Tidy up old sessions once an hour.
+const sweep = setInterval(() => deleteExpiredSessions(sql).catch((e) => console.error('session sweep', e)), 3_600_000);
+
+async function shutdown(signal: string) {
+  console.log(`${signal}: shutting down`);
+  clearInterval(sweep);
+  server.close();
+  await sql.end({ timeout: 5 });
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));

@@ -1,0 +1,9 @@
+# Add this block to the Caddy that already runs on the VPS (usually /etc/caddy/Caddyfile),
+# with your API address in place of api.yourdomain.com. Leave the other sites in that file as they are.
+# Then: caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+# Caddy gets and renews the HTTPS certificate for this address automatically.
+
+api.yourdomain.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8787
+}
