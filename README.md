@@ -55,8 +55,8 @@ Do this in **Test mode** first, then repeat in Live mode when you're ready.
 ### 3. Upload and start
 
 ```bash
-git clone https://github.com/AnosGwwp/Insidertradingtracker.git
-cd Insidertradingtracker/backend
+git clone https://github.com/AnosGwwp/insidethefloor-backend.git
+cd insidethefloor-backend
 cp .env.example .env
 nano .env            # fill in everything (each line is explained in the file)
 docker compose up -d --build
@@ -103,7 +103,7 @@ docker compose exec api node src/tools/set-password.ts member@example.com 'new p
 **Backups:** run this daily, e.g. from `crontab -e` (in cron, `%` must be written as `\%`):
 
 ```bash
-docker compose -f /root/Insidertradingtracker/backend/docker-compose.yml exec -T db pg_dump -U itp insidertradingpro | gzip > /root/backups/itp-$(date +%F).sql.gz
+docker compose -f /root/insidethefloor-backend/docker-compose.yml exec -T db pg_dump -U itp insidertradingpro | gzip > /root/backups/itp-$(date +%F).sql.gz
 ```
 
 Copy the backups somewhere other than the VPS as well.
