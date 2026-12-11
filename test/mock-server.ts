@@ -2,6 +2,7 @@
 // No Stripe keys or Docker needed. Run `npm run mock` here, then in the site folder:
 //   NEXT_PUBLIC_MEMBERS_ENABLED=true npm run dev
 // "Paying" skips Stripe, returns to /account and turns the membership on a few seconds later.
+import { readFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
@@ -100,4 +101,17 @@ for (const [name, ticker, action, size, trade_date, filing_date, category] of sa
             VALUES (${ticker + trade_date}, ${name}, ${ticker}, ${action}, ${size}, ${trade_date}, ${filing_date}, ${category}, '{}'::jsonb)`;
 
 const app = createApp({ sql, stripe, config, log: console.log });
+
+// Sample politician profiles, sent the way the data provider does (Dan Crenshaw has no trade list,
+// so his page shows the sample trade above from the feed).
+const profiles = [
+  JSON.parse(readFileSync(new URL('../examples/profile-nancy-pelosi.json', import.meta.url), 'utf8')),
+  { name: 'Dan Crenshaw', pronouns: 'he', party: 'Republican', chamber: 'House', district: 'TX-2', bio: 'Sample profile with only a few fields.' },
+];
+await app.request('/api/profiles', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', authorization: `Bearer ${config.tradesWebhookSecret}` },
+  body: JSON.stringify(profiles),
+});
+
 serve({ fetch: app.fetch, port: 8787 }, () => console.log(`mock API on http://localhost:8787 (site ${SITE})`));

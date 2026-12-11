@@ -1,0 +1,420 @@
+{
+  "name": "Nancy Pelosi",
+  "pronouns": "she",
+  "party": "Democrat",
+  "chamber": "House",
+  "district": "CA-11",
+  "status": "Leaves Congress Jan 2027",
+  "bio": "Former Speaker of the House. Trades are made by her husband, Paul Pelosi, and filed under her name under the STOCK Act. Long-dated call options on tech and, lately, AI power.",
+  "netWorth": {
+    "value": 248900000,
+    "source": "Quiver Quant",
+    "asOf": "2026-12-09"
+  },
+  "signal": {
+    "label": "Follow",
+    "note": "Wait for a pullback on BE"
+  },
+  "read": {
+    "title": "From AI chips to AI power",
+    "body": "The book has trimmed Nvidia, Apple and Amazon shares and swapped them for calls, while new money goes to the power behind AI: Vistra, then Bloom. Intel is the contrarian bet. Filings stop when she leaves in January, so these are the last looks."
+  },
+  "latestMove": {
+    "title": "Bought Bloom Energy",
+    "body": "15,000 shares and 200 call options ($100 strike, June 2027) over July 24 and 28. Reported up to $14.5M. Her first ever position in the fuel-cell maker that powers AI data centers."
+  },
+  "holdings": [
+    {
+      "ticker": "NVDA",
+      "company": "Nvidia",
+      "weight": 19
+    },
+    {
+      "ticker": "AVGO",
+      "company": "Broadcom",
+      "weight": 15
+    },
+    {
+      "ticker": "GOOGL",
+      "company": "Alphabet",
+      "weight": 15
+    },
+    {
+      "ticker": "AMZN",
+      "company": "Amazon",
+      "weight": 9
+    },
+    {
+      "ticker": "AAPL",
+      "company": "Apple",
+      "weight": 7
+    },
+    {
+      "ticker": "BE",
+      "company": "Bloom Energy",
+      "weight": 6
+    },
+    {
+      "ticker": "CRWD",
+      "company": "CrowdStrike",
+      "weight": 6
+    },
+    {
+      "ticker": "MSFT",
+      "company": "Microsoft",
+      "weight": 4
+    },
+    {
+      "ticker": "INTC",
+      "company": "Intel",
+      "weight": 4
+    },
+    {
+      "ticker": "PANW",
+      "company": "Palo Alto Networks",
+      "weight": 4
+    },
+    {
+      "ticker": "TSLA",
+      "company": "Tesla",
+      "weight": 3
+    },
+    {
+      "ticker": "AB",
+      "company": "AllianceBernstein",
+      "weight": 3
+    },
+    {
+      "ticker": "VST",
+      "company": "Vistra",
+      "weight": 2
+    },
+    {
+      "ticker": "UBER",
+      "company": "Uber Technologies",
+      "weight": 2
+    },
+    {
+      "ticker": "TEM",
+      "company": "Tempus AI",
+      "weight": 1
+    }
+  ],
+  "trades": [
+    {
+      "ticker": "BE",
+      "company": "Bloom Energy",
+      "type": "buy",
+      "description": "Call options, $100 strike, Jun 2027",
+      "amount": "$500K–$1M",
+      "tradeDate": "2026-07-28",
+      "filedDate": "2026-08-21",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "BE",
+      "company": "Bloom Energy",
+      "type": "buy",
+      "description": "5,000 shares",
+      "amount": "$500K–$1M",
+      "tradeDate": "2026-07-28",
+      "filedDate": "2026-08-21",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "BE",
+      "company": "Bloom Energy",
+      "type": "buy",
+      "description": "100 call options, $100 strike, Jun 2027",
+      "amount": "$1M–$5M",
+      "tradeDate": "2026-07-24",
+      "filedDate": "2026-08-21",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "BE",
+      "company": "Bloom Energy",
+      "type": "buy",
+      "description": "10,000 shares",
+      "amount": "$1M–$5M",
+      "tradeDate": "2026-07-24",
+      "filedDate": "2026-08-21",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "INTC",
+      "company": "Intel",
+      "type": "buy",
+      "description": "Shares",
+      "amount": "$250K–$500K",
+      "tradeDate": "2026-07-24",
+      "filedDate": "2026-08-21",
+      "signal": "Buy"
+    },
+    {
+      "ticker": "INTC",
+      "company": "Intel",
+      "type": "buy",
+      "description": "200 call options, $50 strike, Mar 2027",
+      "amount": "$1M–$5M",
+      "tradeDate": "2026-05-29",
+      "filedDate": "2026-06-23",
+      "signal": "Buy"
+    },
+    {
+      "ticker": "UBER",
+      "company": "Uber Technologies",
+      "type": "buy",
+      "description": "200 call options, $50 strike, Mar 2027",
+      "amount": "$500K–$1M",
+      "tradeDate": "2026-05-29",
+      "filedDate": "2026-06-23",
+      "signal": "Buy"
+    },
+    {
+      "ticker": "VST",
+      "company": "Vistra",
+      "type": "buy",
+      "description": "Exercised 50 calls → 5,000 shares",
+      "amount": "$100K–$250K",
+      "tradeDate": "2026-01-16",
+      "filedDate": "2026-01-23",
+      "signal": "Buy"
+    },
+    {
+      "ticker": "TEM",
+      "company": "Tempus AI",
+      "type": "buy",
+      "description": "Exercised 50 calls → 5,000 shares",
+      "amount": "$50K–$100K",
+      "tradeDate": "2026-01-16",
+      "filedDate": "2026-01-23",
+      "signal": "Avoid"
+    },
+    {
+      "ticker": "AB",
+      "company": "AllianceBernstein",
+      "type": "buy",
+      "description": "25,000 shares",
+      "amount": "$1M–$5M",
+      "tradeDate": "2026-01-01",
+      "filedDate": "2026-01-23",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "AMZN",
+      "company": "Amazon",
+      "type": "buy",
+      "description": "Exercised 50 calls → 5,000 shares",
+      "amount": "Option exercise",
+      "tradeDate": "2026-01-01",
+      "filedDate": "2026-01-23",
+      "signal": "Buy"
+    },
+    {
+      "ticker": "NVDA",
+      "company": "Nvidia",
+      "type": "sell",
+      "description": "Sold 20,000 shares",
+      "amount": "$1M–$5M",
+      "tradeDate": "2025-12-24",
+      "filedDate": "2026-01-23",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "AMZN",
+      "company": "Amazon",
+      "type": "sell",
+      "description": "Sold shares, bought 20 calls, Jan 2027",
+      "amount": "$1M–$5M",
+      "tradeDate": "2025-12-01",
+      "filedDate": "2026-01-23",
+      "signal": "Wait"
+    },
+    {
+      "ticker": "GOOGL",
+      "company": "Alphabet",
+      "type": "gift",
+      "description": "Gave 7,704 shares to a donor-advised fund",
+      "amount": "Gift",
+      "tradeDate": "2025-12-01",
+      "filedDate": "2026-01-23",
+      "signal": ""
+    }
+  ],
+  "positions": [
+    {
+      "ticker": "NVDA",
+      "company": "Nvidia",
+      "entry": "Jan 2025 · calls",
+      "returnPct": 47
+    },
+    {
+      "ticker": "GOOGL",
+      "company": "Alphabet",
+      "entry": "Dec 2025 · calls",
+      "returnPct": 42
+    },
+    {
+      "ticker": "INTC",
+      "company": "Intel",
+      "entry": "May 2026 · calls",
+      "returnPct": 34
+    },
+    {
+      "ticker": "BE",
+      "company": "Bloom Energy",
+      "entry": "Jul 2026 · shares + calls",
+      "returnPct": 18
+    },
+    {
+      "ticker": "VST",
+      "company": "Vistra",
+      "entry": "Jan 2026 · shares",
+      "returnPct": 9
+    },
+    {
+      "ticker": "AB",
+      "company": "AllianceBernstein",
+      "entry": "Jan 2026 · shares",
+      "returnPct": 6
+    },
+    {
+      "ticker": "UBER",
+      "company": "Uber Technologies",
+      "entry": "May 2026 · calls",
+      "returnPct": -12
+    },
+    {
+      "ticker": "TEM",
+      "company": "Tempus AI",
+      "entry": "Jan 2026 · shares",
+      "returnPct": -41
+    }
+  ],
+  "performance": [
+    {
+      "date": "2015-12-31",
+      "portfolio": 1,
+      "nasdaq100": 1,
+      "sp500": 1
+    },
+    {
+      "date": "2016-12-31",
+      "portfolio": 1.09,
+      "nasdaq100": 1.071,
+      "sp500": 1.12
+    },
+    {
+      "date": "2017-12-31",
+      "portfolio": 1.417,
+      "nasdaq100": 1.421,
+      "sp500": 1.364
+    },
+    {
+      "date": "2018-12-31",
+      "portfolio": 1.445,
+      "nasdaq100": 1.42,
+      "sp500": 1.301
+    },
+    {
+      "date": "2019-12-31",
+      "portfolio": 1.966,
+      "nasdaq100": 1.974,
+      "sp500": 1.707
+    },
+    {
+      "date": "2020-12-31",
+      "portfolio": 2.791,
+      "nasdaq100": 2.933,
+      "sp500": 2.022
+    },
+    {
+      "date": "2021-12-31",
+      "portfolio": 3.712,
+      "nasdaq100": 3.736,
+      "sp500": 2.602
+    },
+    {
+      "date": "2022-12-31",
+      "portfolio": 2.599,
+      "nasdaq100": 2.518,
+      "sp500": 2.128
+    },
+    {
+      "date": "2023-12-31",
+      "portfolio": 3.95,
+      "nasdaq100": 3.901,
+      "sp500": 2.686
+    },
+    {
+      "date": "2024-12-31",
+      "portfolio": 5.174,
+      "nasdaq100": 4.899,
+      "sp500": 3.357
+    },
+    {
+      "date": "2025-12-31",
+      "portfolio": 6.158,
+      "nasdaq100": 5.928,
+      "sp500": 3.958
+    },
+    {
+      "date": "2026-11-27",
+      "label": "Nov 2026",
+      "portfolio": 6.21,
+      "nasdaq100": 6.28,
+      "sp500": 4.25
+    }
+  ],
+  "news": [
+    {
+      "id": "be-jump",
+      "date": "2026-08-25",
+      "source": "Finviz",
+      "title": "Bloom Energy jumps in pre-market after the Pelosi filing",
+      "url": "https://finviz.com/news/385143/bloom-energy-shares-jump-after-nancy-pelosi-trade-disclosure",
+      "take": "The pop came a month after she bought. Followers who chase the filing pay a much higher price than she did."
+    },
+    {
+      "id": "be-intc-longs",
+      "date": "2026-08-24",
+      "source": "Stocktwits",
+      "title": "Pelosi takes new long positions in Bloom Energy and Intel",
+      "url": "https://stocktwits.com/news-articles/markets/equity/nancy-pelosi-takes-long-positions-in-be-intc-stock/cZYKoutRJFK",
+      "take": "Same shape as her best Nvidia trade: shares plus long-dated calls on an AI infrastructure name."
+    },
+    {
+      "id": "intc-uber-calls",
+      "date": "2026-06-24",
+      "source": "IBTimes",
+      "title": "Up to $6M in new Intel and Uber call options",
+      "url": "https://www.ibtimes.co.uk/nancy-pelosi-options-bets-investors-follow-1804925",
+      "take": "Both calls run to March 2027, past her last day in office. A rare bet on Intel turning around."
+    },
+    {
+      "id": "sotu",
+      "date": "2026-02-24",
+      "source": "Washington Times",
+      "title": "Trump calls out Pelosi trades in the State of the Union",
+      "url": "https://m.washingtontimes.com/news/2026/feb/24/trump-takes-shot-pelosis-stock-trades-state-union/",
+      "take": "A ban on congressional trading is back on the table. Until it passes, filings like hers keep coming."
+    },
+    {
+      "id": "nvda-sale",
+      "date": "2026-01-26",
+      "source": "Benzinga",
+      "title": "Pelosi sells 20,000 Nvidia shares and reloads with calls",
+      "url": "https://finviz.com/news/287345/nancy-pelosi-discloses-new-stock-trades-heres-what-shes-loading-up-on-and-whats-shes-selling",
+      "take": "Year-end selling for taxes, not an exit. She kept Nvidia exposure through options."
+    },
+    {
+      "id": "not-running",
+      "date": "2025-12-09",
+      "source": "24/7 Wall St",
+      "title": "Pelosi will not run again, and leaves Congress in Jan 2027",
+      "url": "https://247wallst.com/investing/2025/12/09/nancy-pelosis-farewell-portfolio-the-3-ai-stocks-shes-holding-as-she-leaves-congress/",
+      "take": "Once she leaves, her trades no longer have to be filed. The next few weeks are the last window."
+    }
+  ]
+}

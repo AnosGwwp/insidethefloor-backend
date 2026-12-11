@@ -1,0 +1,194 @@
+// Politician profiles for the website (/politicians/<slug>).
+//
+//   POST   /api/profiles          provider's token   add or update one or more politicians (only the sections sent change)
+//   DELETE /api/profiles/:slug    provider's token   remove a politician
+//   GET    /api/profiles          anyone             list of politicians with a profile
+//   GET    /api/profiles/:slug    anyone             the free part; members (and the provider) also get the locked part
+//   GET    /api/profiles/:slug/history       members, provider   what changed in the holdings and trades, newest first
+//   GET    /api/profiles/:slug/history/:id   members, provider   one change, with the whole holdings list as it was then
+//
+// The locked part (every holding, every trade with our signal, our read and takes, open bets) is only
+// ever sent to members, so visitors cannot find it in the page source.
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { fail, type AppEnv, type Deps } from '../context.ts';
+import { hasAccess } from '../lib/access.ts';
+import { sectionChanges, TRACKED, type Section } from '../lib/history.ts';
+import { extractProfiles, fromFeed, memberView, parseProfile, publicView, type FeedTrade, type ProfileData } from '../lib/profiles.ts';
+import { sameSecret, tokenFrom } from '../lib/trades.ts';
+
+const MAX_PROFILES = 100;
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const validSlug = (s: string) => s.length <= 80 && SLUG.test(s);
+
+type ChangeRow = { id: string; slug: string; section: Section; changed_at: Date; added: number; removed: number; changed: number; diff: unknown; snapshot?: unknown };
+const change = (r: ChangeRow) => ({
+  id: Number(r.id),
+  section: r.section,
+  changedAt: r.changed_at,
+  counts: { added: r.added, removed: r.removed, changed: r.changed },
+  ...(r.diff as object),
+  ...(r.snapshot !== undefined ? { snapshot: r.snapshot } : {}),
+});
+
+export function profileRoutes(deps: Deps) {
+  const { sql, config, log } = deps;
+  const app = new Hono<AppEnv>();
+  const isProvider = (h: Headers) => !!config.tradesWebhookSecret && sameSecret(tokenFrom(h), config.tradesWebhookSecret);
+  /** null if allowed to see the locked part, else the error response. */
+  const lockedOut = async (c: Context<AppEnv>) => {
+    if (isProvider(c.req.raw.headers)) return null;
+    const user = c.get('user');
+    if (!user) return fail(c, 401, 'Please log in.');
+    if (!(await hasAccess(sql, user.id))) return fail(c, 402, 'An active membership is needed to see this.');
+    return null;
+  };
+
+  app.post(
+    '/',
+    bodyLimit({ maxSize: 5 * 1024 * 1024, onError: (c) => fail(c, 413, 'Body too large (max 5 MB). Send fewer politicians per request.') }),
+    async (c) => {
+      if (!config.tradesWebhookSecret) return fail(c, 503, 'Profile webhook not configured: set TRADES_WEBHOOK_SECRET.');
+      if (!isProvider(c.req.raw.headers)) return fail(c, 401, 'Missing or wrong token.');
+      let body: unknown;
+      try {
+        body = JSON.parse(await c.req.text());
+      } catch {
+        return fail(c, 400, 'Body must be JSON.');
+      }
+      const items = extractProfiles(body);
+      if (items.length === 0) return fail(c, 400, 'No politicians found in the body.');
+      if (items.length > MAX_PROFILES) return fail(c, 413, `At most ${MAX_PROFILES} politicians per request.`);
+
+      const created: string[] = [];
+      const updated: string[] = [];
+      const rejected: { index: number; error: string }[] = [];
+      const warnings: { slug: string; warning: string }[] = [];
+      const changes: { slug: string; section: Section; added: number; removed: number; changed: number }[] = [];
+      await sql.begin(async (tx) => {
+        for (const [index, raw] of items.entries()) {
+          const parsed = parseProfile(raw);
+          if ('error' in parsed) {
+            rejected.push({ index, error: parsed.error });
+            continue;
+          }
+          const { data, warnings: w } = parsed;
+          for (const warning of w) warnings.push({ slug: data.slug, warning });
+          // The profile as it is now, locked until the end of the transaction, to record what this POST changes.
+          const [current] = await tx<{ data: ProfileData }[]>`SELECT data FROM profiles WHERE slug = ${data.slug} FOR UPDATE`;
+          const sectionDiffs = sectionChanges(current?.data, data);
+          // tx.json, not a string with ::jsonb: that would store a JSON string instead of an object.
+          const json = tx.json(data as never);
+          const rawJson = tx.json(raw as never);
+          const recordChanges = async () => {
+            for (const { section, diff, snapshot } of sectionDiffs) {
+              const counts = { added: diff.added.length, removed: diff.removed.length, changed: diff.changed.length };
+              await tx`
+                INSERT INTO profile_changes (slug, section, added, removed, changed, diff, snapshot)
+                VALUES (${data.slug}, ${section}, ${counts.added}, ${counts.removed}, ${counts.changed}, ${tx.json(diff as never)},
+                        ${snapshot ? tx.json(snapshot as never) : null})`;
+              changes.push({ slug: data.slug, section, ...counts });
+            }
+          };
+          if (data.name) {
+            const [row] = await tx<{ created: boolean }[]>`
+              INSERT INTO profiles (slug, name, data, raw) VALUES (${data.slug}, ${data.name}, ${json}, ${rawJson})
+              ON CONFLICT (slug) DO UPDATE
+                SET name = EXCLUDED.name, data = profiles.data || EXCLUDED.data, raw = EXCLUDED.raw, updated_at = now()
+              RETURNING (xmax = 0) AS created`;
+            (row!.created ? created : updated).push(data.slug);
+            await recordChanges();
+          } else {
+            const rows = await tx`
+              UPDATE profiles SET data = data || ${json}, raw = ${rawJson}, updated_at = now()
+              WHERE slug = ${data.slug} RETURNING slug`;
+            if (rows.length) {
+              updated.push(data.slug);
+              await recordChanges();
+            } else rejected.push({ index, error: `no politician "${data.slug}" yet: send the name to add one` });
+          }
+        }
+      });
+      const ok = created.length + updated.length > 0;
+      log('profiles', { created: created.length, updated: updated.length, rejected: rejected.length, changes: changes.length });
+      return c.json({ ok, received: items.length, created, updated, changes, rejected, warnings }, ok ? 200 : 422);
+    },
+  );
+
+  app.delete('/:slug', async (c) => {
+    if (!isProvider(c.req.raw.headers)) return fail(c, 401, 'Missing or wrong token.');
+    const rows = await sql`DELETE FROM profiles WHERE slug = ${c.req.param('slug')} RETURNING slug`;
+    return rows.length ? c.json({ ok: true }) : fail(c, 404, 'No such profile.');
+  });
+
+  app.get('/', async (c) => {
+    const rows = await sql<{ slug: string; name: string; party: string | null; chamber: string | null; district: string | null; updated_at: Date }[]>`
+      SELECT slug, name, data->>'party' AS party, data->>'chamber' AS chamber, data->>'district' AS district, updated_at
+      FROM profiles ORDER BY name`;
+    return c.json({
+      profiles: rows.map((r) => ({ slug: r.slug, name: r.name, party: r.party, chamber: r.chamber, district: r.district, updatedAt: r.updated_at })),
+    });
+  });
+
+  // GET /api/profiles/:slug/history?section=holdings|trades&limit=50&before=<id>
+  // Newest first. For the next page, pass the `next` value as `before`. Kept after a profile is deleted.
+  app.get('/:slug/history', async (c) => {
+    const slug = c.req.param('slug');
+    if (!validSlug(slug)) return fail(c, 404, 'No such profile.');
+    const denied = await lockedOut(c);
+    if (denied) return denied;
+    const section = c.req.query('section') || '';
+    if (section && !(TRACKED as readonly string[]).includes(section)) return fail(c, 400, `section must be one of: ${TRACKED.join(', ')}.`);
+    const limit = Math.min(Math.max(Number(c.req.query('limit')) || 50, 1), 200);
+    const before = Math.max(Math.floor(Number(c.req.query('before'))) || 0, 0);
+    const rows = await sql<ChangeRow[]>`
+      SELECT id, slug, section, changed_at, added, removed, changed, diff FROM profile_changes
+      WHERE slug = ${slug} AND (${section} = '' OR section = ${section}) AND (${before} = 0 OR id < ${before})
+      ORDER BY id DESC LIMIT ${limit + 1}`;
+    if (!rows.length && !before) {
+      const [exists] = await sql`SELECT 1 FROM profiles WHERE slug = ${slug}`;
+      if (!exists) return fail(c, 404, 'No such profile.');
+    }
+    const page = rows.slice(0, limit);
+    return c.json({ slug, changes: page.map(change), next: rows.length > limit ? Number(page.at(-1)!.id) : null });
+  });
+
+  app.get('/:slug/history/:id', async (c) => {
+    const slug = c.req.param('slug');
+    const id = Number(c.req.param('id'));
+    if (!validSlug(slug) || !Number.isSafeInteger(id) || id < 1) return fail(c, 404, 'No such change.');
+    const denied = await lockedOut(c);
+    if (denied) return denied;
+    const [row] = await sql<ChangeRow[]>`
+      SELECT id, slug, section, changed_at, added, removed, changed, diff, snapshot FROM profile_changes
+      WHERE slug = ${slug} AND id = ${id}`;
+    return row ? c.json({ slug, change: change(row) }) : fail(c, 404, 'No such change.');
+  });
+
+  app.get('/:slug', async (c) => {
+    const slug = c.req.param('slug');
+    if (!validSlug(slug)) return fail(c, 404, 'No such profile.');
+    const [row] = await sql<{ data: ProfileData; updated_at: Date }[]>`SELECT data, updated_at FROM profiles WHERE slug = ${slug}`;
+    if (!row) return fail(c, 404, 'No such profile.');
+    const p = row.data;
+
+    const trades =
+      p.trades ??
+      fromFeed(
+        await sql<FeedTrade[]>`
+          SELECT ticker, action, size, trade_date, filing_date FROM trades
+          WHERE lower(name) = lower(${p.name})
+          ORDER BY trade_date DESC, filing_date DESC LIMIT 500`,
+      );
+
+    const user = c.get('user');
+    const member = isProvider(c.req.raw.headers) || (!!user && (await hasAccess(sql, user.id)));
+    return c.json({
+      access: member ? 'member' : 'visitor',
+      profile: publicView(p, trades, row.updated_at),
+      member: member ? memberView(p, trades) : null,
+    });
+  });
+
+  return app;
+}

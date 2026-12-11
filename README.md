@@ -23,6 +23,12 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `GET /api/billing/payments` | logged in | payment history |
 | `GET /api/trades?limit&offset&category&q&ticker` | members (or the provider's token) | the trade feed |
 | `POST /api/trades` | provider's token | receive new trades |
+| `POST /api/profiles` | provider's token | add or update politician profiles (see below) |
+| `DELETE /api/profiles/:slug` | provider's token | remove a profile |
+| `GET /api/profiles` | anyone | list of profiles (slug, name, party, chamber, district, last update) |
+| `GET /api/profiles/:slug` | anyone | one profile page: the free part for everyone, plus `member` (all holdings, every trade with our signal, our read and takes) for members and the provider's token, `null` otherwise |
+| `GET /api/profiles/:slug/history?section&limit&before` | members (or the provider's token) | what changed in the politician's holdings and trades, newest first (see below) |
+| `GET /api/profiles/:slug/history/:id` | members (or the provider's token) | one change, with the whole holdings list as it was after it |
 | `GET /api/members/emails` | `MEMBERS_API_SECRET` | emails of everyone with an active membership (for sharing member files). The list is always current: remove access for anyone no longer on it |
 | `POST /api/stripe/webhook` | Stripe (signed) | keeps subscriptions and payments in sync |
 | `GET /api/health` | anyone | `{ ok: true }` if the API and database are up |
@@ -93,6 +99,29 @@ Then **Deploys → Trigger deploy**. Also make sure `PUBLIC_SITE_URL` in `.env` 
 
 To see what has arrived: `curl -H "Authorization: Bearer YOUR_TOKEN" "https://api.yourdomain.com/api/trades?limit=5"`.
 
+**Politician profiles** (the pages at `/politicians/<slug>` on the website) use the same token:
+
+- **URL:** `POST https://api.yourdomain.com/api/profiles`
+- **Format:** JSON, one politician or a list (`[...]` or `{ "profiles": [...] }`, up to 100 a request, 5 MB). A full example is [`examples/profile-nancy-pelosi.json`](examples/profile-nancy-pelosi.json).
+- **Each POST updates only what it contains.** Sections are `holdings`, `trades`, `positions`, `performance`, `news`, `netWorth`, `signal`, `read`, `latestMove`, `bio` and the like. A section that is sent replaces that whole section, and the rest stay as they were. So a daily POST of `{ "name": "Nancy Pelosi", "holdings": [...] }` refreshes her portfolio and leaves her trades and news alone.
+- **Who:** `name` creates the politician on first sight. The page address comes from `slug` if sent, else from the name (`Nancy Pelosi` → `nancy-pelosi`). An update can send just `slug` instead of the name.
+- **Fields** (common alternative names work too, e.g. `portfolio`/`assets` for holdings, `transactions`/`filings` for trades, `symbol` for ticker): `pronouns` (she/he/they), `party`, `chamber`, `district`, `status`, `bio`, `netWorth` (a number or `{value, source, asOf}`), `holdings` (`ticker`, `company`, and `weight` in % or `value` in $, weights are then worked out), `trades` (`tradeDate`, `filedDate`, `ticker`, `company`, `type` buy/sell/gift, `description`, `amount`, `signal`), `positions` (`ticker`, `company`, `entry`, `returnPct`), `performance` (`date`, `portfolio`, optionally `nasdaq100`, `sp500`, all as values of $1 or an index), `news` (`date`, `source`, `title`, `url`, `take`), `signal` (`{label, note}`), `read` (`{title, body}`), `latestMove` (`{title, body}`).
+- **Reply:** `{ ok, received, created, updated, changes: [...], rejected: [...], warnings: [...] }`. `changes` lists the holdings and trades that this POST changed (see History below). Items that can't be used are listed in `rejected` with the reason; the rest are still saved.
+- If a profile sends no `trades`, its page shows that politician's trades from the trade feed (matched by name).
+
+**History.** Whenever a POST changes a politician's holdings or trades, the change is saved with the time it arrived: what was added, removed and changed (e.g. a holding's weight going from 60% to 70%, or a trade's filing date corrected). Holdings are matched by ticker; trades by trade date, ticker, type, amount and description. A POST that sends the same data again saves nothing, and other sections (bio, news, …) are not tracked. For holdings the whole list after each change is kept too, so you can see what a politician held on any past date. History is kept when a profile is deleted.
+
+```bash
+curl -H "Authorization: Bearer YOUR_TOKEN" "https://api.yourdomain.com/api/profiles/nancy-pelosi/history?section=holdings"
+# {"slug":"nancy-pelosi","changes":[{"id":7,"section":"holdings","changedAt":"…","counts":{"added":1,"removed":1,"changed":3},
+#   "added":[…],"removed":[…],"changed":[{"before":{…},"after":{…}}]}, …],"next":null}
+curl -H "Authorization: Bearer YOUR_TOKEN" "https://api.yourdomain.com/api/profiles/nancy-pelosi/history/7"   # + "snapshot": the full holdings list then
+```
+
+`limit` is up to 200 (default 50); for older changes pass the `next` value as `before`. Trades sent to the trade feed (`/api/trades`) are already kept one by one with the time they arrived, so they need no extra history.
+
+Free vs members: everyone sees the overview, the top holding, the chart, the 2 newest trades, one open position and the headlines. Members (and the provider's token) also get every holding, every trade with our signal, all positions, our read, our signal and our take on each headline. The locked part is only ever sent by the API to members; it is never in the website's files.
+
 ## Day to day
 
 ```bash
@@ -110,6 +139,8 @@ docker compose exec -T api node src/tools/export-users.ts --emails-only > emails
 ```
 
 Keep `-T`, or the file gets stray characters. The files hold personal data: download them (`scp root@YOUR-VPS:/path/users.csv .`), then delete them from the VPS.
+
+**Add or update a profile by hand** (the provider normally does this): `curl -X POST -H "Authorization: Bearer YOUR_TOKEN" -H "Content-Type: application/json" --data @examples/profile-nancy-pelosi.json https://api.yourdomain.com/api/profiles`. It is live on the website at once, no rebuild. Remove one with `curl -X DELETE -H "Authorization: Bearer YOUR_TOKEN" https://api.yourdomain.com/api/profiles/<slug>`. New profiles are added to the website's sitemap on its next deploy.
 
 **Backups:** run this daily, e.g. from `crontab -e` (in cron, `%` must be written as `\%`):
 
@@ -136,8 +167,8 @@ To receive Stripe webhooks locally: `stripe listen --forward-to localhost:8787/a
 
 - `src/index.ts` – starts the server, applies migrations
 - `src/app.ts` – routes and middleware
-- `src/routes/` – `auth`, `billing` (+ Stripe webhook), `trades`, `members`
-- `src/lib/` – password hashing, sessions, access rule, Stripe sync, trade parsing, rate limiting
+- `src/routes/` – `auth`, `billing` (+ Stripe webhook), `trades`, `profiles`, `members`
+- `src/lib/` – password hashing, sessions, access rule, Stripe sync, trade and profile parsing, profile history (diffs), rate limiting
 - `src/migrations/` – database schema (`.sql` files run once, in order)
 - `test/` – tests and the mock server
 

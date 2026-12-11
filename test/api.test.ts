@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type Stripe from 'stripe';
+import { readFileSync } from 'node:fs';
 import { createApp } from '../src/app.ts';
 import { loadConfig, missingSettings } from '../src/config.ts';
 import { browser, inDays, MEMBERS_SECRET, setup, SITE, subscription, TRADES_SECRET } from './helpers.ts';
@@ -279,6 +280,205 @@ describe('members api', () => {
     assert.deepEqual(missingSettings(loadConfig(base)), []);
     assert.deepEqual(missingSettings(loadConfig({ ...base, MEMBERS_API_SECRET: 'short' })), ['MEMBERS_API_SECRET (min 24 characters)']);
     assert.deepEqual(missingSettings(loadConfig({ ...base, MEMBERS_API_SECRET: TRADES_SECRET })), ['MEMBERS_API_SECRET (must differ from TRADES_WEBHOOK_SECRET)']);
+  });
+});
+
+describe('profiles', () => {
+  const example = JSON.parse(readFileSync(new URL('../examples/profile-nancy-pelosi.json', import.meta.url), 'utf8'));
+  const send = (body: unknown, token = TRADES_SECRET) =>
+    t.app.request('/api/profiles', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+
+  it('needs the provider token to add or change profiles', async () => {
+    assert.equal((await send(example, 'wrong')).status, 401);
+    const m = browser(t.app);
+    await m.post('/api/auth/login', { email: 'meta@example.com', password: 'meta password' });
+    assert.equal((await m.post('/api/profiles', example)).status, 401, 'a member cannot write profiles');
+    assert.equal((await send({ trades: [] })).status, 422, 'no name or slug');
+  });
+
+  it('stores a profile and shows visitors only the free part', async () => {
+    const res = await send(example);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await json(res)).created, ['nancy-pelosi']);
+
+    const v = (await browser(t.app).get('/api/profiles/nancy-pelosi')).body;
+    assert.equal(v.access, 'visitor');
+    assert.equal(v.member, null);
+    const p = v.profile;
+    assert.equal(p.name, 'Nancy Pelosi');
+    assert.equal(p.possessive, 'her');
+    assert.deepEqual(p.tags.map((x: { text: string }) => x.text), ['Democrat · House · CA-11', 'Leaves Congress Jan 2027']);
+    assert.equal(p.holdingCount, 15);
+    assert.equal(p.topHolding.ticker, 'NVDA');
+    assert.equal(p.topShare, 49);
+    assert.deepEqual(p.tradeCounts, { all: 14, buy: 11, sell: 2, gift: 1, other: 0 });
+    assert.equal(p.freeTrades.length, 2);
+    assert.equal(p.freeTrades[0].signal, undefined, 'signals are for members');
+    assert.equal(p.freePosition.ticker, 'NVDA');
+    assert.equal(p.positionCount, 8);
+    assert.equal(p.stats[0].v, '$248.9M');
+    assert.equal(p.performance[0].portfolio, 1);
+    assert.equal(p.performance.at(-1).label, 'Nov 2026');
+    assert.equal(p.news[0].take, undefined, 'takes are for members');
+    assert.equal(p.readTitle, 'From AI chips to AI power');
+    const text = JSON.stringify(v);
+    for (const secret of ['AVGO', 'contrarian bet', 'pullback on BE', 'Followers who chase'])
+      assert.ok(!text.includes(secret), `visitors must not get "${secret}"`);
+
+    const list = (await browser(t.app).get('/api/profiles')).body.profiles;
+    assert.deepEqual(list.map((x: { slug: string }) => x.slug), ['nancy-pelosi']);
+  });
+
+  it('gives members (and the provider) the locked part', async () => {
+    const lapsed = browser(t.app);
+    await lapsed.post('/api/auth/login', { email: 'pay@example.com', password: 'pay password' });
+    assert.equal((await lapsed.get('/api/profiles/nancy-pelosi')).body.access, 'visitor', 'an ended membership sees the free part');
+
+    const m = browser(t.app);
+    await m.post('/api/auth/login', { email: 'meta@example.com', password: 'meta password' });
+    const res = await m.get('/api/profiles/nancy-pelosi');
+    assert.equal(res.body.access, 'member');
+    assert.equal(res.body.member.holdings.length, 15);
+    assert.equal(res.body.member.trades.length, 14);
+    assert.equal(res.body.member.trades[0].signal, 'Wait');
+    assert.equal(res.body.member.signal.label, 'Follow');
+    assert.equal(res.body.member.takes['be-jump'].slice(0, 7), 'The pop');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+
+    const asProvider = await t.app.request('/api/profiles/nancy-pelosi', { headers: { authorization: `Bearer ${TRADES_SECRET}` } });
+    assert.equal((await json(asProvider)).access, 'member');
+  });
+
+  it('updates only the sections that are sent', async () => {
+    const res = await send({
+      slug: 'nancy-pelosi',
+      portfolio: [
+        { symbol: 'aapl', name: 'Apple', marketValue: 300 },
+        { symbol: 'MSFT', name: 'Microsoft', marketValue: 100 },
+      ],
+    });
+    assert.deepEqual((await json(res)).updated, ['nancy-pelosi']);
+    const p = (await browser(t.app).get('/api/profiles/nancy-pelosi')).body.profile;
+    assert.equal(p.holdingCount, 2);
+    assert.deepEqual(p.topHolding, { ticker: 'AAPL', company: 'Apple', weight: 75 }, 'weights worked out from the values');
+    assert.equal(p.tradeCounts.all, 14, 'trades untouched');
+    assert.equal(p.bio.slice(0, 15), 'Former Speaker ');
+
+    const unknown = await send({ slug: 'nobody-yet', holdings: [] });
+    assert.equal(unknown.status, 422, 'a new politician needs a name');
+  });
+
+  it('accepts several politicians, odd field names, and falls back to the trade feed', async () => {
+    const res = await send({
+      politicians: [
+        {
+          politician: 'Dan Crenshaw',
+          gender: 'male',
+          party: 'Republican',
+          transactions: [{ symbol: 'MSFT', asset: 'Microsoft', transaction_type: 'Sale (Partial)', range: '$1K–$15K', transaction_date: '03/02/2026', disclosure_date: '2026-03-20' }],
+          headlines: [{ headline: 'Bad link', link: 'javascript:alert(1)' }, { headline: 'Good link', link: 'https://example.com/a', comment: 'Our take' }],
+        },
+        { name: 'Ro Khanna' },
+        'not an object',
+      ],
+    });
+    const body = await json(res);
+    assert.deepEqual(body.created, ['dan-crenshaw', 'ro-khanna']);
+    assert.equal(body.rejected[0].index, 2);
+
+    const dan = (await browser(t.app).get('/api/profiles/dan-crenshaw')).body.profile;
+    assert.equal(dan.possessive, 'his');
+    assert.deepEqual(dan.freeTrades[0], { tradeDate: '2026-03-02', filedDate: '2026-03-20', ticker: 'MSFT', company: 'Microsoft', kind: 'sell', description: 'Sale (Partial)', amount: '$1K–$15K' });
+    assert.equal(dan.latestMove.title, 'Sold Microsoft');
+    assert.deepEqual(dan.news.map((n: { title: string }) => n.title), ['Good link'], 'only http(s) links are kept');
+
+    // Ro Khanna has no trade list of his own: trades sent to the feed under his name are used.
+    await provider([{ name: 'Ro Khanna', ticker: 'NVDA', action: 'Purchase', size: '$15K–$50K', trade_date: '2026-04-01', filing_date: '2026-04-20' }]);
+    const ro = (await browser(t.app).get('/api/profiles/ro-khanna')).body.profile;
+    assert.equal(ro.tradeCounts.all, 1);
+    assert.equal(ro.freeTrades[0].kind, 'buy');
+    assert.equal(ro.possessive, 'their');
+  });
+
+  it('keeps a history of changes to holdings and trades', async () => {
+    const name = 'Hist Tester';
+    const nvda = { tradeDate: '2026-01-05', filedDate: '2026-01-20', ticker: 'NVDA', type: 'buy', amount: '$1K–$15K', description: 'Shares' };
+    const first = { name, holdings: [{ ticker: 'NVDA', weight: 60 }, { ticker: 'AAPL', weight: 40 }], trades: [nvda] };
+    let body = await json(await send(first));
+    assert.deepEqual(body.changes, [
+      { slug: 'hist-tester', section: 'holdings', added: 2, removed: 0, changed: 0 },
+      { slug: 'hist-tester', section: 'trades', added: 1, removed: 0, changed: 0 },
+    ]);
+    body = await json(await send(first));
+    assert.deepEqual(body.changes, [], 'the same data again is not a change');
+    body = await json(await send({ slug: 'hist-tester', bio: 'Only the bio' }));
+    assert.deepEqual(body.changes, [], 'other sections are not tracked');
+
+    // NVDA up, AAPL sold out, MSFT new; the NVDA trade's filing date corrected and a new trade.
+    const aapl = { tradeDate: '2026-02-01', filedDate: '2026-02-10', ticker: 'AAPL', type: 'sell', amount: '$15K–$50K', description: 'Shares' };
+    body = await json(
+      await send({ slug: 'hist-tester', holdings: [{ ticker: 'NVDA', weight: 70 }, { ticker: 'MSFT', weight: 30 }], trades: [{ ...nvda, filedDate: '2026-01-21' }, aapl] }),
+    );
+    assert.deepEqual(body.changes, [
+      { slug: 'hist-tester', section: 'holdings', added: 1, removed: 1, changed: 1 },
+      { slug: 'hist-tester', section: 'trades', added: 1, removed: 0, changed: 1 },
+    ]);
+
+    // Only members and the provider can read it.
+    const path = '/api/profiles/hist-tester/history';
+    assert.equal((await browser(t.app).get(path)).status, 401);
+    const lapsed = browser(t.app);
+    await lapsed.post('/api/auth/login', { email: 'pay@example.com', password: 'pay password' });
+    assert.equal((await lapsed.get(path)).status, 402);
+    const m = browser(t.app);
+    await m.post('/api/auth/login', { email: 'meta@example.com', password: 'meta password' });
+
+    const all = (await m.get(path)).body;
+    assert.deepEqual(all.changes.map((x: { section: string }) => x.section), ['trades', 'holdings', 'trades', 'holdings'], 'newest first');
+    assert.equal(all.next, null);
+    const h = all.changes[1];
+    assert.deepEqual(h.counts, { added: 1, removed: 1, changed: 1 });
+    assert.equal(h.added[0].ticker, 'MSFT');
+    assert.equal(h.removed[0].ticker, 'AAPL');
+    assert.deepEqual([h.changed[0].before.weight, h.changed[0].after.weight], [60, 70]);
+    assert.equal(h.snapshot, undefined, 'the list has no snapshots');
+    const tr = all.changes[0];
+    assert.equal(tr.added[0].ticker, 'AAPL');
+    assert.deepEqual([tr.changed[0].before.filedDate, tr.changed[0].after.filedDate], ['2026-01-20', '2026-01-21']);
+
+    const holdingsOnly = (await m.get(`${path}?section=holdings`)).body.changes;
+    assert.deepEqual(holdingsOnly.map((x: { id: number }) => x.id), [h.id, all.changes[3].id]);
+    assert.equal((await m.get(`${path}?section=bio`)).status, 400);
+
+    const page1 = (await m.get(`${path}?limit=1`)).body;
+    assert.equal(page1.changes.length, 1);
+    const page2 = (await m.get(`${path}?limit=1&before=${page1.next}`)).body;
+    assert.equal(page2.changes[0].id, h.id);
+
+    // One change in full: the holdings as they were then.
+    const one = await t.app.request(`${path}/${h.id}`, { headers: { authorization: `Bearer ${TRADES_SECRET}` } });
+    const full = (await json(one)).change;
+    assert.deepEqual(full.snapshot.map((x: { ticker: string; weight: number }) => [x.ticker, x.weight]), [['NVDA', 70], ['MSFT', 30]]);
+    assert.equal((await m.get(`${path}/${tr.id}`)).body.change.snapshot, null, 'no snapshot for trades');
+    assert.equal((await m.get(`/api/profiles/nancy-pelosi/history/${h.id}`)).status, 404, 'a change from another politician');
+    assert.equal((await m.get('/api/profiles/nobody-here/history')).status, 404);
+
+    // Deleting the profile keeps the history.
+    await t.app.request('/api/profiles/hist-tester', { method: 'DELETE', headers: { authorization: `Bearer ${TRADES_SECRET}` } });
+    assert.equal((await m.get(path)).body.changes.length, 4);
+  });
+
+  it('removes a profile, and rejects bad slugs', async () => {
+    assert.equal((await t.app.request('/api/profiles/ro-khanna', { method: 'DELETE' })).status, 401);
+    const del = await t.app.request('/api/profiles/ro-khanna', { method: 'DELETE', headers: { authorization: `Bearer ${TRADES_SECRET}` } });
+    assert.equal(del.status, 200);
+    assert.equal((await browser(t.app).get('/api/profiles/ro-khanna')).status, 404);
+    for (const bad of ['..%2F..%2Fpackage', 'Nancy-Pelosi', 'a.b'])
+      assert.equal((await browser(t.app).get(`/api/profiles/${bad}`)).status, 404, bad);
   });
 });
 
