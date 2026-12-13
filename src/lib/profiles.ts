@@ -121,10 +121,15 @@ export function kindOf(v: string): Kind {
   return 'other';
 }
 
-function money(n: number): string {
+const CURRENCY: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', JPY: '¥', CNY: '¥', INR: '₹', CAD: 'C$', AUD: 'A$', HKD: 'HK$', SGD: 'S$' };
+
+/** 248900000 → "$248.9M"; with currency "EUR" → "€248.9M"; other codes are written out: "SEK 1.2B". */
+function money(n: number, currency = 'USD'): string {
+  const code = currency.toUpperCase();
+  const sym = CURRENCY[code] ?? (/^[A-Z]{3}$/.test(code) ? `${code} ` : '$');
   const a = Math.abs(n);
-  const f = (x: number, u: string) => `$${(Math.round(x * 10) / 10).toString()}${u}`;
-  return a >= 1e9 ? f(n / 1e9, 'B') : a >= 1e6 ? f(n / 1e6, 'M') : a >= 1e3 ? f(n / 1e3, 'K') : `$${Math.round(n)}`;
+  const f = (x: number, u: string) => `${sym}${(Math.round(x * 10) / 10).toString()}${u}`;
+  return a >= 1e9 ? f(n / 1e9, 'B') : a >= 1e6 ? f(n / 1e6, 'M') : a >= 1e3 ? f(n / 1e3, 'K') : `${sym}${Math.round(n)}`;
 }
 
 const ticker = (v: unknown) => str(v, 12).toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
@@ -145,7 +150,8 @@ type Parsed = { data: Partial<ProfileData> & { slug: string }; category: Categor
 function moneyField(v: unknown): Money | null {
   const o = isObj(v) ? v : { value: v };
   const n = num(get(o, ['value', 'amount', 'estimate', 'usd']));
-  const value = Number.isFinite(n) ? money(n) : str(get(o, ['value', 'amount', 'estimate', 'usd']), 30);
+  const currency = str(get(o, ['currency', 'ccy']), 3) || 'USD';
+  const value = Number.isFinite(n) ? money(n, currency) : str(get(o, ['value', 'amount', 'estimate', 'usd']), 30);
   return value ? { value, source: str(get(o, ['source']), 60), asOf: isoDate(str(get(o, ['as_of', 'date', 'updated', 'period']), 40)) } : null;
 }
 
@@ -208,6 +214,8 @@ export function parseProfile(raw: unknown): Parsed {
     if (m) d.netWorth = m;
   }
   const pv = get(raw, ['portfolio_value', 'aum', 'assets_under_management', '13f_value', 'reported_value', 'market_value']);
+  // The whole portfolio as a number, when sent alongside: holdings sent as values are then a share of it.
+  const pvAmount = pv === undefined ? NaN : num(isObj(pv) ? get(pv, ['value', 'amount', 'estimate', 'usd']) : pv);
   if (pv !== undefined) {
     const m = moneyField(pv);
     if (m) d.portfolioValue = m;
@@ -224,9 +232,11 @@ export function parseProfile(raw: unknown): Parsed {
     }));
     const withTicker = rows.filter((h) => h.ticker || h.company);
     if (withTicker.length < items.length) warnings.push(`${items.length - withTicker.length} holdings without a ticker or company were skipped`);
-    // No weights sent? Work them out from the values.
+    // No weights sent? Work them out from the values: as a share of the whole portfolio when its value
+    // came with them (so a top-10 list stays a top-10 list), otherwise as a share of what was sent.
     if (withTicker.length && withTicker.every((h) => !Number.isFinite(h.weight))) {
-      const total = withTicker.reduce((a, h) => a + (Number.isFinite(h.value) && h.value > 0 ? h.value : 0), 0);
+      const sent = withTicker.reduce((a, h) => a + (Number.isFinite(h.value) && h.value > 0 ? h.value : 0), 0);
+      const total = Number.isFinite(pvAmount) && pvAmount >= sent ? pvAmount : sent;
       for (const h of withTicker) h.weight = total > 0 && Number.isFinite(h.value) ? (h.value / total) * 100 : NaN;
     }
     d.holdings = withTicker
@@ -456,6 +466,8 @@ export function publicView(p: ProfileData, category: Category, trades: ProfileTr
     hasRead: !!p.read?.body,
     hasSignal: !!p.signal?.label,
     holdingCount: holdings.length,
+    // How much of the portfolio the holdings sent cover (100 = all of it; a 13F top 10 is often much less).
+    holdingsShare: holdings.length ? Math.round(holdings.reduce((a, h) => a + h.weight, 0) * 10) / 10 : null,
     topHolding: holdings[0] ?? null,
     topShare: holdings.length >= 3 ? Math.round(holdings.slice(0, 3).reduce((a, h) => a + h.weight, 0)) : null,
     tradeCounts: counts,
