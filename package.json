@@ -16,6 +16,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "hono": "^5.0.0",
+    "pngjs": "^7.0.0",
     "postgres": "^4.3.0",
     "stripe": "^23.3.0"
   },
@@ -23,6 +24,7 @@
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.3",
     "@types/node": "^22.20.7",
+    "@types/pngjs": "^6.0.5",
     "typescript": "^5.9.3"
   }
 }

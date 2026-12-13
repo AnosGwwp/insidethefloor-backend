@@ -23,6 +23,7 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `POST /api/billing/portal` | logged in | returns the Stripe billing portal `url` |
 | `GET /api/billing/payments` | logged in | payment history |
 | `GET /api/trades?limit&offset&category&q&ticker` | members (or the provider's token) | the trade feed |
+| `GET /api/logos/NVDA.png` | anyone | a 96×96 logo tile for any ticker the website has no built-in logo for: fetched from Financial Modeling Prep the first time, then served from Postgres (404 = no logo; checked again after a week) |
 | `POST /api/trades` | provider's token | receive new trades |
 | `POST /api/profiles` | provider's token | add or update profiles of politicians, billionaires and funds (see below) |
 | `DELETE /api/profiles/:slug` | provider's token | remove a profile |

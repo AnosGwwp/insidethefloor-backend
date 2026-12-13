@@ -5,17 +5,19 @@ import { secureHeaders } from 'hono/secure-headers';
 import { loadUser, siteCheck, type AppEnv, type Deps } from './context.ts';
 import { authRoutes } from './routes/auth.ts';
 import { billingRoutes, stripeWebhookRoute } from './routes/billing.ts';
+import { logoRoutes } from './routes/logos.ts';
 import { memberRoutes } from './routes/members.ts';
 import { profileRoutes } from './routes/profiles.ts';
 import { tradeRoutes } from './routes/trades.ts';
 
-export function createApp(deps: Deps) {
+export function createApp(deps: Deps & { fetch?: typeof fetch }) {
   const app = new Hono<AppEnv>();
 
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site' }));
   app.use('*', async (c, next) => {
     await next();
-    c.header('Cache-Control', 'no-store');
+    // API answers are personal or live: never cached. Routes that are safe to cache (logos) say so themselves.
+    if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
   });
 
   app.get('/api/health', async (c) => {
@@ -25,6 +27,8 @@ export function createApp(deps: Deps) {
 
   // Called by Stripe and the data provider, not by browsers: no session cookie involved.
   app.route('/api/stripe/webhook', stripeWebhookRoute(deps));
+  // Public images, no login involved (registered before the session lookup so they skip it).
+  app.route('/api/logos', logoRoutes(deps));
 
   app.use('/api/*', siteCheck(deps), loadUser(deps));
   app.route('/api/auth', authRoutes(deps));
