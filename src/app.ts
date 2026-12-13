@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
-import { loadUser, type AppEnv, type Deps } from './context.ts';
+import { loadUser, siteCheck, type AppEnv, type Deps } from './context.ts';
 import { authRoutes } from './routes/auth.ts';
 import { billingRoutes, stripeWebhookRoute } from './routes/billing.ts';
 import { memberRoutes } from './routes/members.ts';
@@ -26,7 +26,7 @@ export function createApp(deps: Deps) {
   // Called by Stripe and the data provider, not by browsers: no session cookie involved.
   app.route('/api/stripe/webhook', stripeWebhookRoute(deps));
 
-  app.use('/api/*', loadUser(deps));
+  app.use('/api/*', siteCheck(deps), loadUser(deps));
   app.route('/api/auth', authRoutes(deps));
   app.route('/api/billing', billingRoutes(deps));
   app.route('/api/members', memberRoutes(deps));

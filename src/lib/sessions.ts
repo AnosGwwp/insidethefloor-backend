@@ -1,5 +1,6 @@
 // Login sessions: a random token in an HttpOnly cookie; the database keeps only its SHA-256.
 import { createHash, randomBytes } from 'node:crypto';
+import type { Config } from '../config.ts';
 import type { Sql } from '../db.ts';
 
 export type User = {
@@ -9,7 +10,12 @@ export type User = {
   created_at: Date;
 };
 
-export const COOKIE_NAME = 'itp_session';
+/**
+ * Over HTTPS the cookie gets the __Host- prefix: browsers then only accept it over HTTPS, from this exact
+ * site, for the whole site and without a Domain, so no other (sub)domain can plant or overwrite it.
+ * Plain http (local testing) cannot use the prefix.
+ */
+export const cookieName = (config: Pick<Config, 'cookieSecure'>) => (config.cookieSecure ? '__Host-itp_session' : 'itp_session');
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -38,6 +44,11 @@ export async function userForToken(sql: Sql, token: string): Promise<User | null
 
 export async function deleteSession(sql: Sql, token: string) {
   await sql`DELETE FROM sessions WHERE token_hash = ${hashToken(token)}`;
+}
+
+/** Logs a user out everywhere (every device and browser). */
+export async function deleteUserSessions(sql: Sql, userId: string) {
+  await sql`DELETE FROM sessions WHERE user_id = ${userId}`;
 }
 
 export async function deleteExpiredSessions(sql: Sql) {

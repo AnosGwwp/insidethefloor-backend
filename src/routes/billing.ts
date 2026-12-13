@@ -1,5 +1,6 @@
 // Stripe Checkout (start a membership), Customer Portal (manage it), payment history, and the Stripe webhook.
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { Plan } from '../config.ts';
 import { browserGuard, fail, readJson, requireUser, type AppEnv, type Deps } from '../context.ts';
 import { hasAccess } from '../lib/access.ts';
@@ -8,7 +9,12 @@ import { handleStripeEvent } from '../lib/billing.ts';
 export function billingRoutes(deps: Deps) {
   const { sql, stripe, config } = deps;
   const app = new Hono<AppEnv>();
-  app.use('*', browserGuard(deps), requireUser);
+  app.use(
+    '*',
+    browserGuard(deps),
+    requireUser,
+    bodyLimit({ maxSize: 16 * 1024, onError: (c) => fail(c, 413, 'Request too large.') }),
+  );
 
   async function customerFor(userId: string, email: string, existing: string | null): Promise<string> {
     if (existing) return existing;

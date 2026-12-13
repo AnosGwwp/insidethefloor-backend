@@ -17,6 +17,11 @@ export type Config = {
   tradesWebhookSecret: string;
   /** Lets a trusted partner read the active members' emails (GET /api/members/emails). Empty = endpoint off. */
   membersApiSecret: string;
+  /**
+   * The secret Netlify signs forwarded website requests with (its API_SIGNATURE_TOKEN). When set, logins,
+   * accounts and payments only work through the website, and the visitor's IP is taken from Netlify's header.
+   */
+  proxySecret: string;
 };
 
 const list = (s: string | undefined) =>
@@ -39,6 +44,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     prices: { yearly: env.STRIPE_PRICE_YEARLY || '', monthly: env.STRIPE_PRICE_MONTHLY || '' },
     tradesWebhookSecret: env.TRADES_WEBHOOK_SECRET || '',
     membersApiSecret: env.MEMBERS_API_SECRET || '',
+    proxySecret: env.NETLIFY_PROXY_SECRET || '',
   };
 }
 
@@ -55,5 +61,8 @@ export function missingSettings(c: Config): string[] {
   if (c.membersApiSecret && c.membersApiSecret.length < 24) missing.push('MEMBERS_API_SECRET (min 24 characters)');
   if (c.membersApiSecret && c.membersApiSecret === c.tradesWebhookSecret)
     missing.push('MEMBERS_API_SECRET (must differ from TRADES_WEBHOOK_SECRET)');
+  if (c.proxySecret && c.proxySecret.length < 32) missing.push('NETLIFY_PROXY_SECRET (min 32 characters)');
+  if (c.proxySecret && (c.proxySecret === c.tradesWebhookSecret || c.proxySecret === c.membersApiSecret))
+    missing.push('NETLIFY_PROXY_SECRET (must differ from the other secrets)');
   return missing;
 }

@@ -12,7 +12,7 @@ export const WEBHOOK_SECRET = 'whsec_test_secret';
 export const TRADES_SECRET = 'trades-secret-0123456789abcdef';
 export const MEMBERS_SECRET = 'members-secret-0123456789abcdef';
 
-export async function setup() {
+export async function setup(env: Record<string, string> = {}) {
   const db = await PGlite.create();
   const port = 40000 + Math.floor(Math.random() * 20000);
   const server = new PGLiteSocketServer({ db, port, host: '127.0.0.1' });
@@ -29,6 +29,7 @@ export async function setup() {
     TRADES_WEBHOOK_SECRET: TRADES_SECRET,
     MEMBERS_API_SECRET: MEMBERS_SECRET,
     COOKIE_SECURE: 'false',
+    ...env,
   });
 
   const real = new Stripe('sk_test_fake');
@@ -87,7 +88,10 @@ export async function setup() {
 }
 
 /** A browser-like client that keeps the session cookie between calls. */
-export function browser(app: { request: (path: string, init?: RequestInit) => Response | Promise<Response> }) {
+export function browser(
+  app: { request: (path: string, init?: RequestInit) => Response | Promise<Response> },
+  defaults: Record<string, string> | (() => Record<string, string>) = {},
+) {
   let cookie = '';
   async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
     const res = await app.request(path, {
@@ -96,6 +100,7 @@ export function browser(app: { request: (path: string, init?: RequestInit) => Re
         origin: SITE,
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(cookie ? { cookie } : {}),
+        ...(typeof defaults === 'function' ? defaults() : defaults),
         ...headers,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -109,7 +114,7 @@ export function browser(app: { request: (path: string, init?: RequestInit) => Re
     return { status: res.status, body: text ? JSON.parse(text) : null, headers: res.headers };
   }
   return {
-    get: (p: string) => call('GET', p),
+    get: (p: string, h?: Record<string, string>) => call('GET', p, undefined, h),
     post: (p: string, b: unknown = {}, h?: Record<string, string>) => call('POST', p, b, h),
     get cookie() {
       return cookie;

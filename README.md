@@ -2,7 +2,7 @@
 
 This handles everything behind the paywall:
 
-- **Accounts:** sign up and log in with email + password. Passwords are hashed with scrypt, and the login cookie is HttpOnly.
+- **Accounts:** sign up and log in with email + password. Passwords are hashed with scrypt, common passwords are refused, and the login cookie is HttpOnly, Secure and `__Host-` bound to the website.
 - **Payments:** Stripe Checkout for the $495 / year and $52 / month plans. The Stripe Customer Portal handles card changes, cancelling and invoices.
 - **Saved on the account:** subscription status, plan, renewal date, and every invoice/receipt (Postgres).
 - **Trade data:** the provider sends each new trade to `/api/trades`. Only members with an active subscription can read it.
@@ -16,6 +16,7 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `POST /api/auth/signup` `{email, password}` | anyone | create an account and log in |
 | `POST /api/auth/login` `{email, password}` | anyone | log in |
 | `POST /api/auth/logout` | logged in | log out |
+| `POST /api/auth/logout-all` | logged in | log out on every device |
 | `GET /api/auth/me` | anyone | current user, subscription, `hasAccess` |
 | `POST /api/auth/password` `{currentPassword, newPassword}` | logged in | change password (logs out other devices) |
 | `POST /api/billing/checkout` `{plan: "yearly" \| "monthly"}` | logged in | returns the Stripe payment page `url` |
@@ -86,10 +87,10 @@ Check it: `curl https://api.yourdomain.com/api/health` should print `{"ok":true}
 
 In Netlify → **Site configuration → Environment variables**:
 
-- `API_ORIGIN` = `https://api.yourdomain.com`
+- `API_SIGNATURE_TOKEN` = the same value as `NETLIFY_PROXY_SECRET` in `.env` (Netlify signs every request it forwards to the API with it)
 - `NEXT_PUBLIC_MEMBERS_ENABLED` = `true`
 
-Then **Deploys → Trigger deploy**. Also make sure `PUBLIC_SITE_URL` in `.env` is the website's address. If you use a custom domain, put the other addresses in `ALLOWED_ORIGINS` (e.g. with and without `www`), then run `docker compose up -d` again.
+The API's address is in the website's `netlify.toml` (the `/api/*` rule). Then **Deploys → Trigger deploy**. Also make sure `PUBLIC_SITE_URL` in `.env` is the website's address. If you use a custom domain, put the other addresses in `ALLOWED_ORIGINS` (e.g. with and without `www`), then run `docker compose up -d` again.
 
 ### 5. Give the data provider the details
 
@@ -174,4 +175,4 @@ To receive Stripe webhooks locally: `stripe listen --forward-to localhost:8787/a
 - `src/migrations/` – database schema (`.sql` files run once, in order)
 - `test/` – tests and the mock server
 
-Security notes: login is rate-limited per email and per IP. Browser requests that change something must be JSON from the website's own origin (CSRF protection). Only a hash of each session token is stored. Stripe events are verified by signature, and the current state is always re-read from Stripe, so late or repeated events can't undo newer changes.
+Security notes: accounts and payments only work through the website: Netlify signs each forwarded request (`NETLIFY_PROXY_SECRET`), and requests to the API address without that signature can't log in or use a login cookie. Login and sign-up are rate-limited per email and per real visitor IP (taken from Netlify's header, trusted only on signed requests). Passwords use scrypt (N=2^16, r=8, p=2); older hashes are upgraded at the next login. Common passwords and passwords made from the email are refused. The cookie is `__Host-itp_session` (HttpOnly, Secure, SameSite=Lax). Browser requests that change something must be JSON from the website's own origin (CSRF protection). Only a hash of each session token is stored. Stripe events are verified by signature, and the current state is always re-read from Stripe, so late or repeated events can't undo newer changes.

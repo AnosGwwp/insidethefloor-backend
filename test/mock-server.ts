@@ -26,6 +26,8 @@ const config = loadConfig({
   STRIPE_PRICE_MONTHLY: 'price_monthly',
   TRADES_WEBHOOK_SECRET: 'mock-trades-secret-0123456789',
   COOKIE_SECURE: 'false',
+  // Set it to try the website signature locally (a small proxy must then sign /api/* like Netlify does).
+  NETLIFY_PROXY_SECRET: process.env.NETLIFY_PROXY_SECRET || '',
 });
 
 const now = () => Math.floor(Date.now() / 1000);

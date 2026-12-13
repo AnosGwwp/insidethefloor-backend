@@ -1,11 +1,12 @@
-// Sign up, log in, log out, "who am I", change password.
+// Sign up, log in, log out (here or everywhere), "who am I", change password.
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { browserGuard, clientIp, fail, readJson, requireUser, type AppEnv, type Deps } from '../context.ts';
 import { currentSubscription, grantsAccess } from '../lib/access.ts';
-import { dummyHash, hashPassword, normalizeEmail, passwordProblem, verifyPassword } from '../lib/password.ts';
+import { dummyHash, hashPassword, needsRehash, normalizeEmail, passwordProblem, verifyPassword } from '../lib/password.ts';
 import { RateLimiter } from '../lib/ratelimit.ts';
-import { COOKIE_NAME, createSession, deleteSession, hashToken } from '../lib/sessions.ts';
+import { cookieName, createSession, deleteSession, deleteUserSessions, hashToken } from '../lib/sessions.ts';
 
 export function authRoutes(deps: Deps) {
   const { sql, config } = deps;
@@ -14,14 +15,25 @@ export function authRoutes(deps: Deps) {
   const loginByIp = new RateLimiter(50, 15 * 60_000);
   const loginByEmail = new RateLimiter(10, 15 * 60_000);
 
-  app.use('*', browserGuard(deps));
+  const COOKIE = cookieName(config);
+
+  app.use(
+    '*',
+    browserGuard(deps),
+    // An email and a password fit easily; anything bigger is not a real sign-up.
+    bodyLimit({ maxSize: 16 * 1024, onError: (c) => fail(c, 413, 'Request too large.') }),
+  );
+
+  function endSession(c: Context<AppEnv>) {
+    deleteCookie(c, COOKIE, { path: '/', secure: config.cookieSecure });
+  }
 
   async function startSession(c: Context<AppEnv>, userId: string) {
     const { token } = await createSession(sql, userId, config.sessionDays, {
       userAgent: c.req.header('user-agent'),
       ip: clientIp(c),
     });
-    setCookie(c, COOKIE_NAME, token, {
+    setCookie(c, COOKIE, token, {
       httpOnly: true,
       secure: config.cookieSecure,
       sameSite: 'Lax',
@@ -50,7 +62,7 @@ export function authRoutes(deps: Deps) {
     const body = await readJson(c);
     const email = normalizeEmail(body.email);
     if (!email) return fail(c, 400, 'Enter a valid email address.', { field: 'email' });
-    const problem = passwordProblem(body.password);
+    const problem = passwordProblem(body.password, email);
     if (problem) return fail(c, 400, problem, { field: 'password' });
 
     const hash = await hashPassword(body.password as string);
@@ -75,14 +87,24 @@ export function authRoutes(deps: Deps) {
     const ok = await verifyPassword(password, user?.password_hash ?? (await dummyHash()));
     if (!user || !ok) return fail(c, 401, 'Wrong email or password.');
     loginByEmail.reset(email);
+    // Hashes made with older, weaker settings are upgraded now that we have the password.
+    if (needsRehash(user.password_hash))
+      await sql`UPDATE users SET password_hash = ${await hashPassword(password)}, updated_at = now() WHERE id = ${user.id}`;
     await startSession(c, user.id);
     return c.json(await me(user.id, email, user.created_at));
   });
 
   app.post('/logout', async (c) => {
-    const token = getCookie(c, COOKIE_NAME);
+    const token = getCookie(c, COOKIE);
     if (token) await deleteSession(sql, token);
-    deleteCookie(c, COOKIE_NAME, { path: '/', secure: config.cookieSecure });
+    endSession(c);
+    return c.json({ ok: true });
+  });
+
+  // "Log out on all devices": ends every session of this account, including this one.
+  app.post('/logout-all', requireUser, async (c) => {
+    await deleteUserSessions(sql, c.get('user')!.id);
+    endSession(c);
     return c.json({ ok: true });
   });
 
@@ -100,11 +122,11 @@ export function authRoutes(deps: Deps) {
     const [row] = await sql<{ password_hash: string }[]>`SELECT password_hash FROM users WHERE id = ${user.id}`;
     if (!row || !(await verifyPassword(String(body.currentPassword ?? ''), row.password_hash)))
       return fail(c, 401, 'Your current password is wrong.', { field: 'currentPassword' });
-    const problem = passwordProblem(body.newPassword);
+    const problem = passwordProblem(body.newPassword, user.email);
     if (problem) return fail(c, 400, problem, { field: 'newPassword' });
     await sql`UPDATE users SET password_hash = ${await hashPassword(body.newPassword as string)}, updated_at = now() WHERE id = ${user.id}`;
     // Log out every other device.
-    const keep = hashToken(getCookie(c, COOKIE_NAME) ?? '');
+    const keep = hashToken(getCookie(c, COOKIE) ?? '');
     await sql`DELETE FROM sessions WHERE user_id = ${user.id} AND token_hash <> ${keep}`;
     loginByEmail.reset(user.email);
     return c.json({ ok: true });

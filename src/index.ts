@@ -13,6 +13,12 @@ if (missing.length) {
   process.exit(1);
 }
 
+if (!config.proxySecret)
+  console.warn(
+    'WARNING: NETLIFY_PROXY_SECRET is not set. Logins also work by calling the API address directly, and the ' +
+      'per-visitor login limits can be dodged that way. Set it (and API_SIGNATURE_TOKEN on Netlify) before launch.',
+  );
+
 const sql = connect(config.databaseUrl);
 await migrate(sql);
 
