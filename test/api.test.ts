@@ -404,6 +404,55 @@ describe('profiles', () => {
     assert.equal(ro.possessive, 'their');
   });
 
+  it('has profiles for billionaires and funds too, found by their other names', async () => {
+    const body = await json(
+      await send({
+        profiles: [
+          { name: 'Warren Buffett', category: 'Billionaire', pronouns: 'he', firm: 'Berkshire Hathaway', role: 'Chairman', net_worth: 140e9 },
+          { name: 'Citadel', type: 'Hedge Fund', aliases: ['Ken Griffin'], role: 'Ken Griffin, founder', aum: { value: 6.5e11, source: '13F', as_of: '2026-09-30' } },
+          { name: 'ARK Invest', tracker: 'investment funds', aka: 'Cathie Wood; ARK Investment Management', location: 'St. Petersburg, FL' },
+          { name: 'Odd One', category: 'space pirates' },
+        ],
+      }),
+    );
+    assert.deepEqual(body.created, ['warren-buffett', 'citadel', 'ark-invest', 'odd-one']);
+    assert.match(body.warnings.find((w: { slug: string }) => w.slug === 'odd-one').warning, /not recognised/);
+
+    const buffett = (await browser(t.app).get('/api/profiles/warren-buffett')).body.profile;
+    assert.equal(buffett.category, 'billionaire');
+    assert.equal(buffett.shortName, 'Buffett');
+    assert.equal(buffett.possessive, 'his');
+    assert.equal(buffett.tags[0].text, 'Berkshire Hathaway · Chairman');
+    assert.deepEqual([buffett.stats[0].k, buffett.stats[0].v], ['EST. NET WORTH', '$140B']);
+
+    // An alias finds the profile (the reply has the real slug), and feed trades under the alias count as its trades.
+    await provider([{ name: 'Ken Griffin', ticker: 'NVDA', action: 'Purchase', size: '$50M', trade_date: '2026-09-15', filing_date: '2026-11-14', category: 'Hedge fund' }]);
+    const citadel = (await browser(t.app).get('/api/profiles/ken-griffin')).body.profile;
+    assert.equal(citadel.slug, 'citadel');
+    assert.equal(citadel.category, 'hedge-fund');
+    assert.equal(citadel.shortName, 'Citadel');
+    assert.deepEqual([citadel.stats[0].k, citadel.stats[0].v], ['PORTFOLIO VALUE', '$650B']);
+    assert.equal(citadel.tradeCounts.all, 1);
+    assert.equal((await browser(t.app).get('/api/profiles/cathie-wood')).body.profile.slug, 'ark-invest');
+    assert.equal((await browser(t.app).get('/api/profiles/ark-invest')).body.profile.shortName, 'ARK');
+
+    // An update without a category keeps it; an unrecognised one left the default.
+    await send({ slug: 'citadel', bio: 'Multi-strategy hedge fund.' });
+    const list = (await browser(t.app).get('/api/profiles')).body.profiles;
+    const bySlug = Object.fromEntries(list.map((p: { slug: string }) => [p.slug, p]));
+    assert.equal(bySlug.citadel.category, 'hedge-fund');
+    assert.equal(bySlug['odd-one'].category, 'politician');
+    assert.equal(bySlug['nancy-pelosi'].category, 'politician');
+    assert.equal(bySlug['nancy-pelosi'].subtitle, 'Democrat · House · CA-11');
+    assert.deepEqual(bySlug['ark-invest'].aliases, ['Cathie Wood', 'ARK Investment Management']);
+
+    const funds = (await browser(t.app).get('/api/profiles?category=hedge%20funds')).body.profiles;
+    assert.deepEqual(funds.map((p: { slug: string }) => p.slug), ['citadel']);
+    assert.equal((await browser(t.app).get('/api/profiles?category=pirates')).status, 400);
+    for (const slug of ['warren-buffett', 'citadel', 'ark-invest', 'odd-one'])
+      await t.app.request(`/api/profiles/${slug}`, { method: 'DELETE', headers: { authorization: `Bearer ${TRADES_SECRET}` } });
+  });
+
   it('keeps a history of changes to holdings and trades', async () => {
     const name = 'Hist Tester';
     const nvda = { tradeDate: '2026-01-05', filedDate: '2026-01-20', ticker: 'NVDA', type: 'buy', amount: '$1K–$15K', description: 'Shares' };

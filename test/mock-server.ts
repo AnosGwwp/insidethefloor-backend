@@ -102,11 +102,29 @@ for (const [name, ticker, action, size, trade_date, filing_date, category] of sa
 
 const app = createApp({ sql, stripe, config, log: console.log });
 
-// Sample politician profiles, sent the way the data provider does (Dan Crenshaw has no trade list,
-// so his page shows the sample trade above from the feed).
+// Sample profiles, sent the way the data provider does (Dan Crenshaw and ARK Invest have no trade list,
+// so their pages show the sample trades above from the feed).
 const profiles = [
   JSON.parse(readFileSync(new URL('../examples/profile-nancy-pelosi.json', import.meta.url), 'utf8')),
   { name: 'Dan Crenshaw', pronouns: 'he', party: 'Republican', chamber: 'House', district: 'TX-2', bio: 'Sample profile with only a few fields.' },
+  {
+    name: 'Warren Buffett',
+    category: 'billionaire',
+    pronouns: 'he',
+    firm: 'Berkshire Hathaway',
+    role: 'Chairman and CEO',
+    net_worth: { value: 146e9, source: 'Forbes', as_of: '2026-12-01' },
+    bio: 'Sample billionaire profile.',
+    holdings: [
+      { ticker: 'AAPL', company: 'Apple', weight: 28 },
+      { ticker: 'AXP', company: 'American Express', weight: 16 },
+      { ticker: 'BAC', company: 'Bank of America', weight: 11 },
+      { ticker: 'KO', company: 'Coca-Cola', weight: 9 },
+      { ticker: 'CVX', company: 'Chevron', weight: 6 },
+    ],
+    trades: [{ tradeDate: '2026-09-30', filedDate: '2026-11-14', ticker: 'AAPL', company: 'Apple', type: 'sell', description: 'Trimmed 13%', amount: '$250M+' }],
+  },
+  { name: 'ARK Invest', category: 'investment fund', aliases: ['Cathie Wood'], role: 'Cathie Wood, CEO', aum: { value: 14e9, source: '13F', as_of: '2026-09-30' }, bio: 'Sample fund profile.' },
 ];
 await app.request('/api/profiles', {
   method: 'POST',

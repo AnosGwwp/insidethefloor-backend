@@ -1,9 +1,11 @@
-// Politician profiles for the website (/politicians/<slug>).
+// Profiles for the website: politicians (/politicians/<slug>), billionaires (/billionaires/<slug>),
+// hedge funds (/hedge-funds/<slug>) and investment funds (/investment-funds/<slug>).
 //
-//   POST   /api/profiles          provider's token   add or update one or more politicians (only the sections sent change)
-//   DELETE /api/profiles/:slug    provider's token   remove a politician
-//   GET    /api/profiles          anyone             list of politicians with a profile
-//   GET    /api/profiles/:slug    anyone             the free part; members (and the provider) also get the locked part
+//   POST   /api/profiles          provider's token   add or update one or more profiles (only the sections sent change)
+//   DELETE /api/profiles/:slug    provider's token   remove a profile
+//   GET    /api/profiles?category anyone             list of profiles (with aliases, for linking feed names to them)
+//   GET    /api/profiles/:slug    anyone             the free part; members (and the provider) also get the locked part.
+//                                                    An alias works too (e.g. ken-griffin → citadel): the reply has the real slug.
 //   GET    /api/profiles/:slug/history       members, provider   what changed in the holdings and trades, newest first
 //   GET    /api/profiles/:slug/history/:id   members, provider   one change, with the whole holdings list as it was then
 //
@@ -14,7 +16,19 @@ import { bodyLimit } from 'hono/body-limit';
 import { fail, type AppEnv, type Deps } from '../context.ts';
 import { hasAccess } from '../lib/access.ts';
 import { sectionChanges, TRACKED, type Section } from '../lib/history.ts';
-import { extractProfiles, fromFeed, memberView, parseProfile, publicView, type FeedTrade, type ProfileData } from '../lib/profiles.ts';
+import {
+  CATEGORIES,
+  categoryOf,
+  extractProfiles,
+  fromFeed,
+  memberView,
+  parseProfile,
+  publicView,
+  subtitleOf,
+  type Category,
+  type FeedTrade,
+  type ProfileData,
+} from '../lib/profiles.ts';
 import { sameSecret, tokenFrom } from '../lib/trades.ts';
 
 const MAX_PROFILES = 100;
@@ -46,7 +60,7 @@ export function profileRoutes(deps: Deps) {
 
   app.post(
     '/',
-    bodyLimit({ maxSize: 5 * 1024 * 1024, onError: (c) => fail(c, 413, 'Body too large (max 5 MB). Send fewer politicians per request.') }),
+    bodyLimit({ maxSize: 5 * 1024 * 1024, onError: (c) => fail(c, 413, 'Body too large (max 5 MB). Send fewer profiles per request.') }),
     async (c) => {
       if (!config.tradesWebhookSecret) return fail(c, 503, 'Profile webhook not configured: set TRADES_WEBHOOK_SECRET.');
       if (!isProvider(c.req.raw.headers)) return fail(c, 401, 'Missing or wrong token.');
@@ -57,8 +71,8 @@ export function profileRoutes(deps: Deps) {
         return fail(c, 400, 'Body must be JSON.');
       }
       const items = extractProfiles(body);
-      if (items.length === 0) return fail(c, 400, 'No politicians found in the body.');
-      if (items.length > MAX_PROFILES) return fail(c, 413, `At most ${MAX_PROFILES} politicians per request.`);
+      if (items.length === 0) return fail(c, 400, 'No profiles found in the body.');
+      if (items.length > MAX_PROFILES) return fail(c, 413, `At most ${MAX_PROFILES} profiles per request.`);
 
       const created: string[] = [];
       const updated: string[] = [];
@@ -72,7 +86,7 @@ export function profileRoutes(deps: Deps) {
             rejected.push({ index, error: parsed.error });
             continue;
           }
-          const { data, warnings: w } = parsed;
+          const { data, category, warnings: w } = parsed;
           for (const warning of w) warnings.push({ slug: data.slug, warning });
           // The profile as it is now, locked until the end of the transaction, to record what this POST changes.
           const [current] = await tx<{ data: ProfileData }[]>`SELECT data FROM profiles WHERE slug = ${data.slug} FOR UPDATE`;
@@ -92,20 +106,22 @@ export function profileRoutes(deps: Deps) {
           };
           if (data.name) {
             const [row] = await tx<{ created: boolean }[]>`
-              INSERT INTO profiles (slug, name, data, raw) VALUES (${data.slug}, ${data.name}, ${json}, ${rawJson})
+              INSERT INTO profiles (slug, name, category, data, raw)
+              VALUES (${data.slug}, ${data.name}, ${category ?? 'politician'}, ${json}, ${rawJson})
               ON CONFLICT (slug) DO UPDATE
-                SET name = EXCLUDED.name, data = profiles.data || EXCLUDED.data, raw = EXCLUDED.raw, updated_at = now()
+                SET name = EXCLUDED.name, data = profiles.data || EXCLUDED.data, raw = EXCLUDED.raw, updated_at = now(),
+                    category = COALESCE(${category}, profiles.category)
               RETURNING (xmax = 0) AS created`;
             (row!.created ? created : updated).push(data.slug);
             await recordChanges();
           } else {
             const rows = await tx`
-              UPDATE profiles SET data = data || ${json}, raw = ${rawJson}, updated_at = now()
+              UPDATE profiles SET data = data || ${json}, raw = ${rawJson}, updated_at = now(), category = COALESCE(${category}, category)
               WHERE slug = ${data.slug} RETURNING slug`;
             if (rows.length) {
               updated.push(data.slug);
               await recordChanges();
-            } else rejected.push({ index, error: `no politician "${data.slug}" yet: send the name to add one` });
+            } else rejected.push({ index, error: `no profile "${data.slug}" yet: send the name to add one` });
           }
         }
       });
@@ -121,12 +137,30 @@ export function profileRoutes(deps: Deps) {
     return rows.length ? c.json({ ok: true }) : fail(c, 404, 'No such profile.');
   });
 
+  // GET /api/profiles?category=hedge-fund  (category is optional; loose spellings such as "hedge funds" work)
   app.get('/', async (c) => {
-    const rows = await sql<{ slug: string; name: string; party: string | null; chamber: string | null; district: string | null; updated_at: Date }[]>`
-      SELECT slug, name, data->>'party' AS party, data->>'chamber' AS chamber, data->>'district' AS district, updated_at
-      FROM profiles ORDER BY name`;
+    const asked = c.req.query('category') || '';
+    const category = asked ? categoryOf(asked) : null;
+    if (asked && !category) return fail(c, 400, `category must be one of: ${CATEGORIES.join(', ')}.`);
+    type Row = { slug: string; name: string; category: Category; data: Pick<ProfileData, 'party' | 'chamber' | 'district' | 'firm' | 'role' | 'location' | 'aliases'>; updated_at: Date };
+    const rows = await sql<Row[]>`
+      SELECT slug, name, category, updated_at,
+             jsonb_build_object('party', data->'party', 'chamber', data->'chamber', 'district', data->'district', 'firm', data->'firm',
+                                'role', data->'role', 'location', data->'location', 'aliases', data->'aliases') AS data
+      FROM profiles WHERE (${category ?? ''} = '' OR category = ${category ?? ''})
+      ORDER BY name`;
     return c.json({
-      profiles: rows.map((r) => ({ slug: r.slug, name: r.name, party: r.party, chamber: r.chamber, district: r.district, updatedAt: r.updated_at })),
+      profiles: rows.map((r) => ({
+        slug: r.slug,
+        name: r.name,
+        category: r.category,
+        subtitle: subtitleOf(r.data, r.category),
+        aliases: r.data.aliases ?? [],
+        party: r.data.party ?? null,
+        chamber: r.data.chamber ?? null,
+        district: r.data.district ?? null,
+        updatedAt: r.updated_at,
+      })),
     });
   });
 
@@ -168,16 +202,23 @@ export function profileRoutes(deps: Deps) {
   app.get('/:slug', async (c) => {
     const slug = c.req.param('slug');
     if (!validSlug(slug)) return fail(c, 404, 'No such profile.');
-    const [row] = await sql<{ data: ProfileData; updated_at: Date }[]>`SELECT data, updated_at FROM profiles WHERE slug = ${slug}`;
+    type Row = { data: ProfileData; category: Category; updated_at: Date };
+    // By slug, else by one of the profile's other names (e.g. /hedge-funds/ken-griffin finds Citadel).
+    const bySlug = await sql<Row[]>`SELECT data, category, updated_at FROM profiles WHERE slug = ${slug}`;
+    const [row] = bySlug.length
+      ? bySlug
+      : await sql<Row[]>`SELECT data, category, updated_at FROM profiles WHERE data->'aliasKeys' ? ${slug} ORDER BY updated_at DESC LIMIT 1`;
     if (!row) return fail(c, 404, 'No such profile.');
     const p = row.data;
 
+    // No trade list of its own: the trade feed's trades under any of its names.
+    const names = [...new Set([p.name, ...(p.aliases ?? [])].map((n) => n.toLowerCase()))];
     const trades =
       p.trades ??
       fromFeed(
         await sql<FeedTrade[]>`
           SELECT ticker, action, size, trade_date, filing_date FROM trades
-          WHERE lower(name) = lower(${p.name})
+          WHERE lower(name) IN ${sql(names)}
           ORDER BY trade_date DESC, filing_date DESC LIMIT 500`,
       );
 
@@ -185,7 +226,7 @@ export function profileRoutes(deps: Deps) {
     const member = isProvider(c.req.raw.headers) || (!!user && (await hasAccess(sql, user.id)));
     return c.json({
       access: member ? 'member' : 'visitor',
-      profile: publicView(p, trades, row.updated_at),
+      profile: publicView(p, row.category, trades, row.updated_at),
       member: member ? memberView(p, trades) : null,
     });
   });

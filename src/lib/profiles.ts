@@ -1,5 +1,6 @@
-// Politician profiles: turns what the data provider sends into clean data, and builds the two views the
-// website shows: the free part (anyone) and the locked part (members only).
+// Profiles of everyone we track (politicians, billionaires, hedge funds, investment funds): turns what the
+// data provider sends into clean data, and builds the two views the website shows: the free part (anyone)
+// and the locked part (members only).
 //
 // The provider's field names are not fixed, so common spellings are accepted (as for trades).
 // Each POST only changes the sections it contains; everything else stays as it was.
@@ -22,17 +23,45 @@ export type Position = { ticker: string; company: string; entry: string; returnP
 export type PerfPoint = { date: string; label: string; portfolio: number; nasdaq100?: number; sp500?: number };
 export type News = { id: string; date: string; source: string; title: string; url: string; take: string };
 
-/** What is stored per politician (only the sections the provider has sent so far). */
+/** Which tracker a profile belongs to; also the website address: /politicians/…, /billionaires/…, /hedge-funds/…, /investment-funds/… */
+export const CATEGORIES = ['politician', 'billionaire', 'hedge-fund', 'investment-fund'] as const;
+export type Category = (typeof CATEGORIES)[number];
+
+/** "Hedge Fund", "13F investment fund", "Congress" … → a category, or null if it can't be told. */
+export function categoryOf(v: string): Category | null {
+  const s = v.toLowerCase();
+  if (/hedge/.test(s)) return 'hedge-fund';
+  if (/billion/.test(s)) return 'billionaire';
+  if (/politic|congress|senat|represent|house|govern|white ?house|executive|cabinet/.test(s)) return 'politician';
+  if (/invest|fund|endow|asset|sovereign|etf|venture|pension|family office|institution/.test(s)) return 'investment-fund';
+  return null;
+}
+
+type Money = { value: string; source: string; asOf: string };
+
+/** What is stored per profile (only the sections the provider has sent so far). The category is a column. */
 export type ProfileData = {
   slug: string;
   name: string;
-  pronouns?: 'she' | 'he' | 'they';
+  /** Short form for headings such as "Get Pelosi alerts" / "Citadel in the news" */
+  shortName?: string;
+  /** Other names the person or fund appears under in filings and the trade feed, e.g. a fund's manager */
+  aliases?: string[];
+  aliasKeys?: string[];
+  pronouns?: 'she' | 'he' | 'they' | 'it';
+  // Politicians
   party?: string;
   chamber?: string;
   district?: string;
+  // Billionaires and funds
+  firm?: string;
+  role?: string;
+  location?: string;
   status?: string;
   bio?: string;
-  netWorth?: { value: string; source: string; asOf: string };
+  netWorth?: Money;
+  /** Reported portfolio value or assets under management (13F) */
+  portfolioValue?: Money;
   holdings?: Holding[];
   trades?: ProfileTrade[];
   positions?: Position[];
@@ -110,36 +139,78 @@ function safeUrl(v: unknown): string {
   }
 }
 
-type Parsed = { data: Partial<ProfileData> & { slug: string }; warnings: string[] } | { error: string };
+type Parsed = { data: Partial<ProfileData> & { slug: string }; category: Category | null; warnings: string[] } | { error: string };
 
-/** One politician from the payload → the sections it contains, cleaned up. */
+/** A money figure sent as a number, "$1.2B", or { value, source, asOf }. */
+function moneyField(v: unknown): Money | null {
+  const o = isObj(v) ? v : { value: v };
+  const n = num(get(o, ['value', 'amount', 'estimate', 'usd']));
+  const value = Number.isFinite(n) ? money(n) : str(get(o, ['value', 'amount', 'estimate', 'usd']), 30);
+  return value ? { value, source: str(get(o, ['source']), 60), asOf: isoDate(str(get(o, ['as_of', 'date', 'updated', 'period']), 40)) } : null;
+}
+
+/** One person or fund from the payload → the sections it contains, cleaned up. */
 export function parseProfile(raw: unknown): Parsed {
   if (!isObj(raw)) return { error: 'not an object' };
   const warnings: string[] = [];
-  const name = str(get(raw, ['name', 'politician', 'person', 'full_name', 'member', 'representative', 'senator']), 120);
+  const name = str(
+    get(raw, ['name', 'full_name', 'politician', 'person', 'member', 'representative', 'senator', 'billionaire', 'investor', 'fund_name', 'manager_name', 'entity', 'filer']),
+    120,
+  );
   const slug = slugify(str(get(raw, ['slug']), 80) || name);
   if (!slug) return { error: 'needs a name (or slug)' };
   const d: Partial<ProfileData> & { slug: string } = { slug };
   if (name) d.name = name;
 
+  let category: Category | null = null;
+  const catText = str(get(raw, ['category', 'tracker', 'group', 'type', 'kind', 'investor_type']), 60);
+  if (catText) {
+    category = categoryOf(catText);
+    if (!category) warnings.push(`category "${catText}" not recognised (use politician, billionaire, hedge fund or investment fund)`);
+  }
+
   const pron = str(get(raw, ['pronouns', 'gender', 'sex'])).toLowerCase();
-  if (pron) d.pronouns = /^(she|her|f|female|woman)/.test(pron) ? 'she' : /^(he|him|his|m|male|man)/.test(pron) ? 'he' : 'they';
-  for (const [key, aliases] of [
-    ['party', ['party']],
-    ['chamber', ['chamber', 'body', 'branch', 'house']],
-    ['district', ['district', 'state', 'seat', 'constituency']],
-    ['status', ['status', 'note', 'term_status']],
+  if (pron)
+    d.pronouns = /^(she|her|f|female|woman)/.test(pron)
+      ? 'she'
+      : /^(he|him|his|m|male|man)/.test(pron)
+        ? 'he'
+        : /^(it|its|n\/?a|none|entity|org)/.test(pron)
+          ? 'it'
+          : 'they';
+  for (const [key, aliases, max] of [
+    ['shortName', ['short_name', 'shortname', 'display_name', 'nickname'], 40],
+    ['party', ['party'], 60],
+    ['chamber', ['chamber', 'body', 'branch', 'house'], 60],
+    ['district', ['district', 'state', 'seat', 'constituency'], 60],
+    ['firm', ['firm', 'fund', 'company', 'organization', 'organisation', 'affiliation', 'employer', 'manager_firm'], 80],
+    ['role', ['role', 'title', 'position', 'job_title'], 80],
+    ['location', ['location', 'country', 'city', 'headquarters', 'hq'], 60],
+    ['status', ['status', 'note', 'term_status'], 60],
   ] as const) {
-    if (has(raw, aliases)) d[key] = str(get(raw, aliases), 60);
+    if (has(raw, aliases)) d[key] = str(get(raw, aliases), max);
   }
   if (has(raw, ['bio', 'description', 'about', 'summary'])) d.bio = str(get(raw, ['bio', 'description', 'about', 'summary']), 1000);
 
+  const aliasesRaw = get(raw, ['aliases', 'alias', 'aka', 'also_known_as', 'other_names']);
+  if (aliasesRaw !== undefined) {
+    const names = (Array.isArray(aliasesRaw) ? aliasesRaw : String(aliasesRaw).split(/[,;|]/))
+      .map((a) => str(a, 120))
+      .filter(Boolean)
+      .slice(0, 20);
+    d.aliases = names;
+    d.aliasKeys = [...new Set(names.map(slugify).filter((k) => k && k !== slug))];
+  }
+
   const nw = get(raw, ['net_worth', 'networth', 'estimated_net_worth']);
   if (nw !== undefined) {
-    const o = isObj(nw) ? nw : { value: nw };
-    const n = num(get(o, ['value', 'amount', 'estimate']));
-    const value = Number.isFinite(n) ? money(n) : str(get(o, ['value', 'amount', 'estimate']), 30);
-    if (value) d.netWorth = { value, source: str(get(o, ['source']), 60), asOf: isoDate(str(get(o, ['as_of', 'date', 'updated']), 40)) };
+    const m = moneyField(nw);
+    if (m) d.netWorth = m;
+  }
+  const pv = get(raw, ['portfolio_value', 'aum', 'assets_under_management', '13f_value', 'reported_value', 'market_value']);
+  if (pv !== undefined) {
+    const m = moneyField(pv);
+    if (m) d.portfolioValue = m;
   }
 
   const holdingsRaw = get(raw, ['holdings', 'portfolio', 'assets']);
@@ -258,14 +329,14 @@ export function parseProfile(raw: unknown): Parsed {
       .filter((n) => n.title && n.url)
       .sort((a, b) => b.date.localeCompare(a.date));
   }
-  return { data: d, warnings };
+  return { data: d, category, warnings };
 }
 
-/** Finds the politicians in a payload: an array, { profiles: [...] }, { politicians: [...] }, { data: ... } or one object. */
+/** Finds the profiles in a payload: an array, { profiles: [...] }, { politicians: [...] }, { funds: [...] }, { data: ... } or one object. */
 export function extractProfiles(body: unknown): unknown[] {
   if (Array.isArray(body)) return body;
   if (!isObj(body)) return [];
-  for (const k of ['profiles', 'politicians', 'items', 'data']) {
+  for (const k of ['profiles', 'politicians', 'billionaires', 'funds', 'hedge_funds', 'investors', 'people', 'items', 'data']) {
     const v = body[k];
     if (Array.isArray(v)) return v;
     if (isObj(v) && k === 'data') return extractProfiles(v);
@@ -295,17 +366,36 @@ export const fromFeed = (rows: FeedTrade[]): ProfileTrade[] =>
   }));
 
 const VERB: Record<Kind, string> = { buy: 'Bought', sell: 'Sold', gift: 'Gave away', other: 'Traded' };
-const POSSESSIVE = { she: 'her', he: 'his', they: 'their' } as const;
+const POSSESSIVE = { she: 'her', he: 'his', they: 'their', it: 'its' } as const;
+
+/** "Nancy Pelosi" → "Pelosi"; funds keep their first word: "Bridgewater Associates" → "Bridgewater". */
+export function shortNameOf(name: string, category: Category): string {
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return name;
+  const person = category === 'politician' || category === 'billionaire';
+  return person ? words.filter((w) => !/^(jr|sr|ii|iii|iv)\.?$/i.test(w)).at(-1)! : words[0];
+}
+
+/** The one line under a name in lists: "Democrat · House · CA-11" or "Citadel · Founder & CEO". */
+export function subtitleOf(p: Pick<ProfileData, 'party' | 'chamber' | 'district' | 'firm' | 'role' | 'location'>, category: Category): string {
+  const parts = category === 'politician' ? [p.party, p.chamber, p.district] : [p.firm, p.role, p.location];
+  return parts.filter(Boolean).join(' · ');
+}
 const free = ({ signal: _s, ...t }: ProfileTrade) => t;
 
-export function publicView(p: ProfileData, trades: ProfileTrade[], updatedAt: Date, now = new Date()) {
+export function publicView(p: ProfileData, category: Category, trades: ProfileTrade[], updatedAt: Date, now = new Date()) {
   const holdings = p.holdings ?? [];
   const positions = p.positions ?? [];
   const counts = { all: trades.length, buy: 0, sell: 0, gift: 0, other: 0 };
   for (const t of trades) counts[t.kind]++;
 
+  // One money figure: a fund's portfolio value first, a person's net worth first.
+  const fund = category === 'hedge-fund' || category === 'investment-fund';
+  const worth = p.netWorth && { k: 'EST. NET WORTH', m: p.netWorth };
+  const value = p.portfolioValue && { k: 'PORTFOLIO VALUE', m: p.portfolioValue };
+  const figure = fund ? (value ?? worth) : (worth ?? value);
   const stats: { k: string; v: string; sub: string }[] = [];
-  if (p.netWorth) stats.push({ k: 'EST. NET WORTH', v: p.netWorth.value, sub: [p.netWorth.source, longDate(p.netWorth.asOf)].filter(Boolean).join(', ') });
+  if (figure) stats.push({ k: figure.k, v: figure.m.value, sub: [figure.m.source, longDate(figure.m.asOf)].filter(Boolean).join(', ') });
   if (trades.length) {
     const thisYear = String(now.getUTCFullYear());
     const year = trades.some((t) => t.tradeDate.startsWith(thisYear)) ? thisYear : trades[0].tradeDate.slice(0, 4);
@@ -348,13 +438,15 @@ export function publicView(p: ProfileData, trades: ProfileTrade[], updatedAt: Da
       : [];
 
   const tags = [
-    { text: [p.party, p.chamber, p.district].filter(Boolean).join(' · '), tone: 'dark' as const },
+    { text: subtitleOf(p, category), tone: 'dark' as const },
     { text: p.status ?? '', tone: 'warm' as const },
   ].filter((t) => t.text);
 
   return {
     slug: p.slug,
+    category,
     name: p.name,
+    shortName: p.shortName || shortNameOf(p.name, category),
     possessive: POSSESSIVE[p.pronouns ?? 'they'],
     tags,
     bio: p.bio ?? '',

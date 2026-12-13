@@ -23,11 +23,11 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `GET /api/billing/payments` | logged in | payment history |
 | `GET /api/trades?limit&offset&category&q&ticker` | members (or the provider's token) | the trade feed |
 | `POST /api/trades` | provider's token | receive new trades |
-| `POST /api/profiles` | provider's token | add or update politician profiles (see below) |
+| `POST /api/profiles` | provider's token | add or update profiles of politicians, billionaires and funds (see below) |
 | `DELETE /api/profiles/:slug` | provider's token | remove a profile |
-| `GET /api/profiles` | anyone | list of profiles (slug, name, party, chamber, district, last update) |
+| `GET /api/profiles?category` | anyone | list of profiles (slug, name, category, subtitle, aliases, last update), optionally of one category |
 | `GET /api/profiles/:slug` | anyone | one profile page: the free part for everyone, plus `member` (all holdings, every trade with our signal, our read and takes) for members and the provider's token, `null` otherwise |
-| `GET /api/profiles/:slug/history?section&limit&before` | members (or the provider's token) | what changed in the politician's holdings and trades, newest first (see below) |
+| `GET /api/profiles/:slug/history?section&limit&before` | members (or the provider's token) | what changed in the profile's holdings and trades, newest first (see below) |
 | `GET /api/profiles/:slug/history/:id` | members (or the provider's token) | one change, with the whole holdings list as it was after it |
 | `GET /api/members/emails` | `MEMBERS_API_SECRET` | emails of everyone with an active membership (for sharing member files). The list is always current: remove access for anyone no longer on it |
 | `POST /api/stripe/webhook` | Stripe (signed) | keeps subscriptions and payments in sync |
@@ -99,17 +99,19 @@ Then **Deploys → Trigger deploy**. Also make sure `PUBLIC_SITE_URL` in `.env` 
 
 To see what has arrived: `curl -H "Authorization: Bearer YOUR_TOKEN" "https://api.yourdomain.com/api/trades?limit=5"`.
 
-**Politician profiles** (the pages at `/politicians/<slug>` on the website) use the same token:
+**Profiles** of politicians, billionaires, hedge funds and investment funds (the pages at `/politicians/<slug>`, `/billionaires/<slug>`, `/hedge-funds/<slug>` and `/investment-funds/<slug>` on the website) use the same token:
 
 - **URL:** `POST https://api.yourdomain.com/api/profiles`
-- **Format:** JSON, one politician or a list (`[...]` or `{ "profiles": [...] }`, up to 100 a request, 5 MB). A full example is [`examples/profile-nancy-pelosi.json`](examples/profile-nancy-pelosi.json).
+- **Format:** JSON, one profile or a list (`[...]` or `{ "profiles": [...] }`, up to 100 a request, 5 MB). A full example is [`examples/profile-nancy-pelosi.json`](examples/profile-nancy-pelosi.json).
 - **Each POST updates only what it contains.** Sections are `holdings`, `trades`, `positions`, `performance`, `news`, `netWorth`, `signal`, `read`, `latestMove`, `bio` and the like. A section that is sent replaces that whole section, and the rest stay as they were. So a daily POST of `{ "name": "Nancy Pelosi", "holdings": [...] }` refreshes her portfolio and leaves her trades and news alone.
-- **Who:** `name` creates the politician on first sight. The page address comes from `slug` if sent, else from the name (`Nancy Pelosi` → `nancy-pelosi`). An update can send just `slug` instead of the name.
-- **Fields** (common alternative names work too, e.g. `portfolio`/`assets` for holdings, `transactions`/`filings` for trades, `symbol` for ticker): `pronouns` (she/he/they), `party`, `chamber`, `district`, `status`, `bio`, `netWorth` (a number or `{value, source, asOf}`), `holdings` (`ticker`, `company`, and `weight` in % or `value` in $, weights are then worked out), `trades` (`tradeDate`, `filedDate`, `ticker`, `company`, `type` buy/sell/gift, `description`, `amount`, `signal`), `positions` (`ticker`, `company`, `entry`, `returnPct`), `performance` (`date`, `portfolio`, optionally `nasdaq100`, `sp500`, all as values of $1 or an index), `news` (`date`, `source`, `title`, `url`, `take`), `signal` (`{label, note}`), `read` (`{title, body}`), `latestMove` (`{title, body}`).
+- **Who:** `name` creates the profile on first sight. The page address comes from `slug` if sent, else from the name (`Nancy Pelosi` → `nancy-pelosi`). An update can send just `slug` instead of the name.
+- **Category:** `category` is `politician`, `billionaire`, `hedge fund` or `investment fund` (loose spellings work, also as `type` or `tracker`). It decides the page address and wording. Without it a new profile is a politician; an update without it keeps the category it has.
+- **Other names:** `aliases` (a list, e.g. `["Ken Griffin"]` for Citadel) are the names the person or fund appears under elsewhere. The trade feed's trades under those names count as the profile's trades, feed rows under those names link to it, and the page answers at those addresses too (`/hedge-funds/ken-griffin` opens Citadel).
+- **Fields** (common alternative names work too, e.g. `portfolio`/`assets` for holdings, `transactions`/`filings` for trades, `symbol` for ticker): `pronouns` (she/he/they/it), `shortName` (for headings like "Get Pelosi alerts"; by default a person's last name or a fund's first word), politicians: `party`, `chamber`, `district`; billionaires and funds: `firm`, `role`, `location`; `status`, `bio`, `netWorth` (a number or `{value, source, asOf}`), `portfolioValue` (alias `aum`; shown first for funds), `holdings` (`ticker`, `company`, and `weight` in % or `value` in $, weights are then worked out), `trades` (`tradeDate`, `filedDate`, `ticker`, `company`, `type` buy/sell/gift, `description`, `amount`, `signal`), `positions` (`ticker`, `company`, `entry`, `returnPct`), `performance` (`date`, `portfolio`, optionally `nasdaq100`, `sp500`, all as values of $1 or an index), `news` (`date`, `source`, `title`, `url`, `take`), `signal` (`{label, note}`), `read` (`{title, body}`), `latestMove` (`{title, body}`).
 - **Reply:** `{ ok, received, created, updated, changes: [...], rejected: [...], warnings: [...] }`. `changes` lists the holdings and trades that this POST changed (see History below). Items that can't be used are listed in `rejected` with the reason; the rest are still saved.
-- If a profile sends no `trades`, its page shows that politician's trades from the trade feed (matched by name).
+- If a profile sends no `trades`, its page shows its trades from the trade feed (matched by name and aliases).
 
-**History.** Whenever a POST changes a politician's holdings or trades, the change is saved with the time it arrived: what was added, removed and changed (e.g. a holding's weight going from 60% to 70%, or a trade's filing date corrected). Holdings are matched by ticker; trades by trade date, ticker, type, amount and description. A POST that sends the same data again saves nothing, and other sections (bio, news, …) are not tracked. For holdings the whole list after each change is kept too, so you can see what a politician held on any past date. History is kept when a profile is deleted.
+**History.** Whenever a POST changes a profile's holdings or trades, the change is saved with the time it arrived: what was added, removed and changed (e.g. a holding's weight going from 60% to 70%, or a trade's filing date corrected). Holdings are matched by ticker; trades by trade date, ticker, type, amount and description. A POST that sends the same data again saves nothing, and other sections (bio, news, …) are not tracked. For holdings the whole list after each change is kept too, so you can see what a politician held on any past date. History is kept when a profile is deleted.
 
 ```bash
 curl -H "Authorization: Bearer YOUR_TOKEN" "https://api.yourdomain.com/api/profiles/nancy-pelosi/history?section=holdings"
