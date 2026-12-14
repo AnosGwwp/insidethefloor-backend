@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { loadConfig, missingSettings } from '../src/config.ts';
+import { safeRpcUrl } from '../src/routes/swap.ts';
 import { browser, setup } from './helpers.ts';
 
 const KEY = 'rx-test-key-0123456789';
@@ -24,9 +25,28 @@ const fakeFetch: typeof fetch = async (input, init) => {
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
   calls.push({ url, method: init?.method ?? 'GET', headers, body });
   const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json', 'set-cookie': 'upstream=1' } });
-  if (url.startsWith('https://solana.test')) return json(200, { result: { value: { blockhash: 'GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi', lastValidBlockHeight: 99 } } });
+  if (url.startsWith('https://solana.test')) {
+    if (body?.method === 'getBalance') return json(200, { result: { value: 2_500_000_000 } });
+    if (body?.method === 'getTokenAccountsByOwner')
+      return json(200, { result: { value: [1, 2].map((n) => ({ account: { data: { parsed: { info: { tokenAmount: { amount: String(n * 1_000_000), decimals: 6 } } } } } })) } });
+    return json(200, { result: { value: { blockhash: 'GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi', lastValidBlockHeight: 99 } } });
+  }
+  if (url.startsWith('https://eth.test')) {
+    if (body?.method === 'eth_getBalance') return json(200, { result: '0xde0b6b3a7640000' }); // 1 ETH
+    if (body?.method === 'eth_gasPrice') return json(200, { result: '0x3b9aca00' }); // 1 gwei
+    if (body?.method === 'eth_call') return json(200, { result: body.params[0].data === '0x313ce567' ? '0x6' : '0x' + (123_450_000n).toString(16).padStart(64, '0') });
+    return json(200, { error: { message: 'no' } });
+  }
   const path = new URL(url).pathname;
-  if (path === '/v1/configs') return json(200, { supported_network: [{ id: 'ethereum', chainId: '0x1', type: 'EVM' }] });
+  if (path === '/v1/configs')
+    return json(200, {
+      supported_network: [
+        { id: 'ethereum', chainId: '0x1', type: 'EVM', rpc_url: 'https://eth.test/rpc' },
+        { id: 'solana', chainId: '0x11', type: 'SOLANA', rpc_url: 'https://elsewhere.test/rpc' },
+        { id: 'sneaky', chainId: '0x99', type: 'EVM', rpc_url: 'https://127.0.0.1/rpc' },
+        { id: 'BTC', chainId: 'bitcoin', type: 'BITCOIN', rpc_url: null },
+      ],
+    });
   if (path === '/v1/tokens') return json(200, [{ id: 7, token_symbol: 'USDC' }]);
   if (path === '/v1/quotation') return json(200, { quotes: [{ fromAmount: 1, toAmount: 2 }] });
   if (path === '/v1/swap') {
@@ -136,6 +156,50 @@ describe('swaps', () => {
   });
 });
 
+describe('wallet balances', () => {
+  it('reads a coin or token balance from the chain, keeping gas back on the native coin', async () => {
+    calls = [];
+    const eth = await site().get(`/api/swap/balance?network=ethereum&address=${USER}&token=`);
+    assert.equal(eth.status, 200);
+    assert.deepEqual(eth.body, { balance: '1000000000000000000', decimals: 18, reserve: String(1_000_000_000n * 1_000_000n) });
+    const rpcCalls = calls.filter((x) => x.url.startsWith('https://eth.test'));
+    assert.ok(rpcCalls.every((x) => !('x-api-key' in x.headers)), 'our RocketX key is never sent to a chain node');
+
+    const usdc = await site().get(`/api/swap/balance?network=ethereum&address=${USER}&token=0x${'a0'.repeat(20)}`);
+    assert.deepEqual(usdc.body, { balance: '123450000', decimals: 6 });
+    assert.equal(calls.at(-1)!.body.params[0].to, '0x' + 'a0'.repeat(20));
+
+    const before = calls.length;
+    await site().get(`/api/swap/balance?network=ethereum&address=${USER}&token=0x${'a0'.repeat(20)}`);
+    assert.equal(calls.length, before, 'balances are cached for a few seconds');
+  });
+
+  it('reads Solana balances from our own Solana node', async () => {
+    calls = [];
+    const sol = await site().get(`/api/swap/balance?network=solana&address=${SOL_REF}&token=`);
+    assert.deepEqual(sol.body, { balance: '2500000000', decimals: 9, reserve: '10000000' });
+    const spl = await site().get(`/api/swap/balance?network=solana&address=${SOL_REF}&token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`);
+    assert.deepEqual(spl.body, { balance: '3000000', decimals: 6 });
+    assert.ok(calls.every((x) => !x.url.startsWith('https://elsewhere.test')));
+  });
+
+  it('refuses bad input, other chains and internal node addresses', async () => {
+    for (const q of [
+      `network=ethereum&address=0x123&token=`,
+      `network=ethereum&address=${USER}&token=not-a-token`,
+      `network=solana&address=${USER}&token=`,
+      `network=BTC&address=bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq&token=`,
+      `network=nowhere&address=${USER}&token=`,
+      `network=sneaky&address=${USER}&token=`,
+    ]) {
+      calls = [];
+      const r = await site().get(`/api/swap/balance?${q}`);
+      assert.equal(r.status, 400, q);
+      assert.ok(calls.every((x) => !x.url.includes('127.0.0.1')), 'never calls an internal address');
+    }
+  });
+});
+
 describe('swap settings', () => {
   it('is off without a key, and only through the website when Netlify signing is on', async () => {
     const off = await setup();
@@ -159,5 +223,13 @@ describe('swap settings', () => {
     assert.ok(m({ ROCKETX_FEE_PERCENT: '5' }).some((x) => x.startsWith('ROCKETX_FEE_PERCENT')));
     assert.ok(m({ ROCKETX_EVM_REFERRER: 'nope' }).some((x) => x.startsWith('ROCKETX_EVM_REFERRER')));
     assert.ok(m({ ROCKETX_BASE_URL: 'http://evil.example' }).some((x) => x.startsWith('ROCKETX_BASE_URL')));
+  });
+});
+
+describe('node addresses from RocketX', () => {
+  it('accepts public https hosts only', () => {
+    assert.equal(safeRpcUrl('https://eth-mainnet.public.blastapi.io'), 'https://eth-mainnet.public.blastapi.io/');
+    for (const bad of ['http://eth.example.com', 'https://127.0.0.1/rpc', 'https://[::1]/', 'https://localhost/', 'https://node.internal/', 'https://user:pw@eth.example.com', 'https://eth.example.com:8545', 'file:///etc/passwd', null, 42])
+      assert.equal(safeRpcUrl(bad), null, String(bad));
   });
 });

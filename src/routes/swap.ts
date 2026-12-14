@@ -6,6 +6,7 @@
 //   POST /api/swap/swap                          creates the swap; our fee and payout address are added here
 //   GET  /api/swap/status?requestId&txId
 //   GET  /api/swap/solana/blockhash              a fresh blockhash, for signing a Solana swap
+//   GET  /api/swap/balance?network&address&token  what a wallet holds of one coin (EVM chains and Solana)
 //
 // Safety:
 // - The RocketX API key never leaves this server. The browser cannot set or change the fee or the payout address.
@@ -24,10 +25,30 @@ const ADDRESS = /^[A-Za-z0-9:._-]{20,128}$/;
 const AMOUNT = /^\d{1,20}(\.\d{1,18})?$/;
 const TX_ID = /^[A-Za-z0-9]{8,200}$/;
 const SOLANA_CHAIN = '0x11';
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const SOL_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+// Kept back when "Max" is a chain's own coin, so the visitor can still pay the network fee.
+const EVM_GAS_UNITS = 1_000_000n; // × the current gas price: several times what a swap costs
+const SOL_RESERVE = 10_000_000n; // 0.01 SOL: fees plus rent for new token accounts
 
 type Upstream = { status: number; body: unknown };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** A message RocketX gave for a refused request, safe to show (plain text, short). */
+/** A node address from RocketX's network list, only if it is a public https host (never an internal one). */
+export function safeRpcUrl(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > 300) return null;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) return null; // a name, not an IP address
+  if (/(^|\.)(localhost|local|internal|lan|home|corp)$/.test(host)) return null;
+  return u.toString();
+}
 const upstreamMessage = (body: unknown): string => {
   if (!isObj(body)) return '';
   const m = body.err ?? body.error ?? body.message;
@@ -214,6 +235,91 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
       }
     });
     return reply(c, r);
+  });
+
+  /** One JSON-RPC call to a chain node. Null if the node fails or answers with an error. */
+  async function rpc(url: string, method: string, params: unknown[]): Promise<unknown> {
+    try {
+      const res = await doFetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      });
+      const text = await res.text();
+      if (!res.ok || text.length > 2_000_000) return null;
+      const body = JSON.parse(text) as { result?: unknown; error?: unknown };
+      return body.error || body.result === undefined ? null : body.result;
+    } catch {
+      return null;
+    }
+  }
+  const hexInt = (v: unknown) => (typeof v === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(v) ? BigInt(v) : null);
+
+  // What a wallet holds of one coin, read from the chain (RocketX's node for EVM chains, ours for Solana).
+  // Amounts are whole base units as strings; `reserve` is what to keep back for network fees.
+  app.get('/balance', async (c) => {
+    const network = query(c, 'network');
+    const address = query(c, 'address');
+    const token = query(c, 'token');
+    if (!ID.test(network)) return fail(c, 400, 'Pick a network.');
+    const conf = await cached('configs', 600, () => rocketx('/v1/configs'));
+    const nets = isObj(conf.body) && Array.isArray(conf.body.supported_network) ? (conf.body.supported_network as unknown[]) : [];
+    const net = nets.find((n): n is Record<string, unknown> => isObj(n) && n.id === network);
+    if (!net) return fail(c, 400, 'Pick a network.');
+    const type = String(net.type ?? '').toUpperCase();
+    const isSol = String(net.chainId ?? '').toLowerCase() === SOLANA_CHAIN;
+    if (type !== 'EVM' && !isSol) return fail(c, 400, 'Balances are shown for EVM chains and Solana only.');
+    if (type === 'EVM' ? !EVM_ADDRESS.test(address) || (token && !EVM_ADDRESS.test(token)) : !SOL_ADDRESS.test(address) || (token && !SOL_ADDRESS.test(token)))
+      return fail(c, 400, 'Not a valid address.');
+    const url = isSol ? rx.solanaRpcUrl : safeRpcUrl(net.rpc_url);
+    if (!url) return fail(c, 400, 'Balances are not available on this network.');
+
+    const r = await cached(`balance:${network}:${address.toLowerCase()}:${token.toLowerCase()}`, 15, async (): Promise<Upstream> => {
+      const ok = (balance: bigint, decimals: number, reserve?: bigint) => ({
+        status: 200,
+        body: { balance: balance.toString(), decimals, ...(reserve !== undefined ? { reserve: reserve.toString() } : {}) },
+      });
+      const none = { status: 502, body: null };
+      if (isSol) {
+        if (!token) {
+          const v = await rpc(url, 'getBalance', [address, { commitment: 'confirmed' }]);
+          const lamports = isObj(v) && typeof v.value === 'number' ? BigInt(Math.trunc(v.value)) : null;
+          return lamports === null ? none : ok(lamports, 9, SOL_RESERVE);
+        }
+        const v = await rpc(url, 'getTokenAccountsByOwner', [address, { mint: token }, { encoding: 'jsonParsed', commitment: 'confirmed' }]);
+        if (!isObj(v) || !Array.isArray(v.value)) return none;
+        let total = 0n;
+        let decimals: number | null = null;
+        for (const acc of v.value as any[]) {
+          const amt = acc?.account?.data?.parsed?.info?.tokenAmount;
+          if (typeof amt?.amount === 'string' && /^\d{1,40}$/.test(amt.amount)) total += BigInt(amt.amount);
+          if (typeof amt?.decimals === 'number') decimals = amt.decimals;
+        }
+        if (decimals === null) {
+          const supply = await rpc(url, 'getTokenSupply', [token]);
+          decimals = isObj(supply) && isObj(supply.value) && typeof supply.value.decimals === 'number' ? supply.value.decimals : null;
+        }
+        return decimals === null ? none : ok(total, decimals);
+      }
+      if (!token) {
+        const [bal, price] = await Promise.all([rpc(url, 'eth_getBalance', [address, 'latest']), rpc(url, 'eth_gasPrice', [])]);
+        const wei = hexInt(bal);
+        const gas = hexInt(price) ?? 0n;
+        return wei === null ? none : ok(wei, 18, gas * EVM_GAS_UNITS);
+      }
+      const owner = address.slice(2).toLowerCase().padStart(64, '0');
+      const [bal, dec] = await Promise.all([
+        rpc(url, 'eth_call', [{ to: token, data: '0x70a08231' + owner }, 'latest']),
+        rpc(url, 'eth_call', [{ to: token, data: '0x313ce567' }, 'latest']),
+      ]);
+      const units = hexInt(bal);
+      const decimals = hexInt(dec);
+      return units === null || decimals === null || decimals > 77n ? none : ok(units, Number(decimals));
+    });
+    if (r.status !== 200) return fail(c, 502, 'Could not read the balance right now.');
+    return c.json(r.body as object);
   });
 
   return app;
