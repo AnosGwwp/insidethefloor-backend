@@ -6,6 +6,8 @@
 //   GET    /api/profiles?category anyone             list of profiles (with aliases, for linking feed names to them)
 //   GET    /api/profiles/:slug    anyone             the free part; members (and the provider) also get the locked part.
 //                                                    An alias works too (e.g. ken-griffin → citadel): the reply has the real slug.
+//                                                    Trades come 500 at a time, newest first; the counts and stats cover all of them.
+//   GET    /api/profiles/:slug/trades?offset=500     members, provider   older trades, 500 at a time
 //   GET    /api/profiles/:slug/history       members, provider   what changed in the holdings and trades, newest first
 //   GET    /api/profiles/:slug/history/:id   members, provider   one change, with the whole holdings list as it was then
 //
@@ -20,14 +22,20 @@ import {
   CATEGORIES,
   categoryOf,
   extractProfiles,
+  kindOf,
+  statYear,
+  TRADE_PAGE,
   fromFeed,
   memberView,
   parseProfile,
   publicView,
   subtitleOf,
+  tradeSummary,
   type Category,
   type FeedTrade,
   type ProfileData,
+  type ProfileTrade,
+  type TradeSummary,
 } from '../lib/profiles.ts';
 import { sameSecret, tokenFrom } from '../lib/trades.ts';
 
@@ -56,6 +64,58 @@ export function profileRoutes(deps: Deps) {
     if (!user) return fail(c, 401, 'Please log in.');
     if (!(await hasAccess(sql, user.id))) return fail(c, 402, 'An active membership is needed to see this.');
     return null;
+  };
+
+  type ProfileRow = { data: ProfileData; category: Category; updated_at: Date };
+  /** By slug, else by one of the profile's other names (e.g. /hedge-funds/ken-griffin finds Citadel). */
+  const findProfile = async (slug: string): Promise<ProfileRow | undefined> => {
+    const bySlug = await sql<ProfileRow[]>`SELECT data, category, updated_at FROM profiles WHERE slug = ${slug}`;
+    if (bySlug.length) return bySlug[0];
+    const [row] = await sql<ProfileRow[]>`SELECT data, category, updated_at FROM profiles WHERE data->'aliasKeys' ? ${slug} ORDER BY updated_at DESC LIMIT 1`;
+    return row;
+  };
+  // A profile without a trade list of its own shows the trade feed's trades under any of its names.
+  const feedNames = (p: ProfileData) => [...new Set([p.name, ...(p.aliases ?? [])].map((n) => n.toLowerCase()))];
+  const feedPage = async (names: string[], offset: number) =>
+    fromFeed(
+      await sql<FeedTrade[]>`
+        SELECT ticker, action, size, trade_date, filing_date FROM trades
+        WHERE lower(name) IN ${sql(names)}
+        ORDER BY trade_date DESC, filing_date DESC, id LIMIT ${TRADE_PAGE} OFFSET ${offset}`,
+    );
+  /** The same summary tradeSummary() works out from a list, counted in the database over all of the feed's trades. */
+  const feedSummary = async (names: string[], now: Date): Promise<TradeSummary> => {
+    const iso = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
+    const thisYear = String(now.getUTCFullYear());
+    const [byAction, [span]] = await Promise.all([
+      sql<{ action: string; n: number }[]>`SELECT action, count(*)::int AS n FROM trades WHERE lower(name) IN ${sql(names)} GROUP BY action`,
+      sql<{ since: string | null; newest: string | null; last: string | null; this_year: boolean }[]>`
+        SELECT min(trade_date) FILTER (WHERE trade_date ~ ${iso}) AS since, max(trade_date) AS newest,
+               max(filing_date) FILTER (WHERE filing_date ~ ${iso}) AS last, bool_or(trade_date LIKE ${thisYear + '-%'}) AS this_year
+        FROM trades WHERE lower(name) IN ${sql(names)}`,
+    ]);
+    const counts = { all: 0, buy: 0, sell: 0, gift: 0, other: 0 };
+    for (const r of byAction) {
+      counts.all += r.n;
+      counts[kindOf(r.action)] += r.n;
+    }
+    if (!counts.all) return { counts, since: null, year: null, lastFiling: null };
+    const y = statYear(!!span?.this_year, span?.newest ?? undefined, now);
+    const [[inYear], lastNames] = await Promise.all([
+      sql<{ n: number; c: number }[]>`
+        SELECT count(*)::int AS n, count(DISTINCT ticker)::int AS c FROM trades WHERE lower(name) IN ${sql(names)} AND trade_date LIKE ${y + '-%'}`,
+      span?.last
+        ? sql<{ ticker: string }[]>`
+            SELECT ticker FROM trades WHERE lower(name) IN ${sql(names)} AND filing_date = ${span.last}
+            GROUP BY ticker ORDER BY max(trade_date) DESC, ticker LIMIT 2`
+        : Promise.resolve([]),
+    ]);
+    return {
+      counts,
+      since: span?.since ?? null,
+      year: /^[0-9]{4}$/.test(y) ? { year: y, count: inYear?.n ?? 0, companies: inYear?.c ?? 0 } : null,
+      lastFiling: span?.last ? { date: span.last, names: lastNames.map((r) => r.ticker) } : null,
+    };
   };
 
   app.post(
@@ -202,33 +262,42 @@ export function profileRoutes(deps: Deps) {
   app.get('/:slug', async (c) => {
     const slug = c.req.param('slug');
     if (!validSlug(slug)) return fail(c, 404, 'No such profile.');
-    type Row = { data: ProfileData; category: Category; updated_at: Date };
-    // By slug, else by one of the profile's other names (e.g. /hedge-funds/ken-griffin finds Citadel).
-    const bySlug = await sql<Row[]>`SELECT data, category, updated_at FROM profiles WHERE slug = ${slug}`;
-    const [row] = bySlug.length
-      ? bySlug
-      : await sql<Row[]>`SELECT data, category, updated_at FROM profiles WHERE data->'aliasKeys' ? ${slug} ORDER BY updated_at DESC LIMIT 1`;
+    const row = await findProfile(slug);
     if (!row) return fail(c, 404, 'No such profile.');
     const p = row.data;
+    const now = new Date();
 
-    // No trade list of its own: the trade feed's trades under any of its names.
-    const names = [...new Set([p.name, ...(p.aliases ?? [])].map((n) => n.toLowerCase()))];
-    const trades =
-      p.trades ??
-      fromFeed(
-        await sql<FeedTrade[]>`
-          SELECT ticker, action, size, trade_date, filing_date FROM trades
-          WHERE lower(name) IN ${sql(names)}
-          ORDER BY trade_date DESC, filing_date DESC LIMIT 500`,
-      );
+    let trades: ProfileTrade[];
+    let summary: TradeSummary | undefined;
+    if (p.trades) {
+      trades = p.trades.slice(0, TRADE_PAGE);
+      summary = tradeSummary(p.trades, now);
+    } else {
+      const names = feedNames(p);
+      [trades, summary] = await Promise.all([feedPage(names, 0), feedSummary(names, now)]);
+    }
 
     const user = c.get('user');
     const member = isProvider(c.req.raw.headers) || (!!user && (await hasAccess(sql, user.id)));
     return c.json({
       access: member ? 'member' : 'visitor',
-      profile: publicView(p, row.category, trades, row.updated_at),
-      member: member ? memberView(p, trades) : null,
+      profile: publicView(p, row.category, trades, row.updated_at, now, summary),
+      member: member ? memberView(p, trades, summary.counts.all) : null,
     });
+  });
+
+  // GET /api/profiles/:slug/trades?offset=500  older trades for members, 500 at a time (newest first, as on the page)
+  app.get('/:slug/trades', async (c) => {
+    const slug = c.req.param('slug');
+    if (!validSlug(slug)) return fail(c, 404, 'No such profile.');
+    const denied = await lockedOut(c);
+    if (denied) return denied;
+    const row = await findProfile(slug);
+    if (!row) return fail(c, 404, 'No such profile.');
+    const offset = Math.min(Math.max(Math.floor(Number(c.req.query('offset'))) || 0, 0), 10_000_000);
+    const p = row.data;
+    const trades = p.trades ? p.trades.slice(offset, offset + TRADE_PAGE) : await feedPage(feedNames(p), offset);
+    return c.json({ slug: p.slug, offset, trades, next: trades.length === TRADE_PAGE ? offset + TRADE_PAGE : null });
   });
 
   return app;

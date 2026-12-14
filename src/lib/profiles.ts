@@ -393,11 +393,54 @@ export function subtitleOf(p: Pick<ProfileData, 'party' | 'chamber' | 'district'
 }
 const free = ({ signal: _s, ...t }: ProfileTrade) => t;
 
-export function publicView(p: ProfileData, category: Category, trades: ProfileTrade[], updatedAt: Date, now = new Date()) {
-  const holdings = p.holdings ?? [];
-  const positions = p.positions ?? [];
+/** How many trades a page sends at a time; members load older ones in pages of this size. */
+export const TRADE_PAGE = 500;
+
+/**
+ * What the page says about all of a profile's trades: counts, the oldest date, the year's count, the last filing.
+ * Worked out over every trade, not only the page of them that is sent (from SQL for the trade feed, see feedSummary).
+ */
+export type TradeSummary = {
+  counts: Record<'all' | Kind, number>;
+  since: string | null;
+  year: { year: string; count: number; companies: number } | null;
+  lastFiling: { date: string; names: string[] } | null;
+};
+
+/** The year the page reports on: this year if there are trades in it, else the year of the newest trade. */
+export const statYear = (hasThisYear: boolean, newestTradeDate: string | undefined, now: Date) =>
+  hasThisYear ? String(now.getUTCFullYear()) : (newestTradeDate ?? '').slice(0, 4);
+
+export function tradeSummary(trades: ProfileTrade[], now = new Date()): TradeSummary {
   const counts = { all: trades.length, buy: 0, sell: 0, gift: 0, other: 0 };
   for (const t of trades) counts[t.kind]++;
+  const thisYear = String(now.getUTCFullYear());
+  const y = statYear(trades.some((t) => t.tradeDate.startsWith(thisYear)), trades[0]?.tradeDate, now);
+  const inYear = trades.filter((t) => t.tradeDate.startsWith(y));
+  const last = trades.map((t) => t.filedDate).filter(isIso).sort().at(-1);
+  return {
+    counts,
+    since: trades.map((t) => t.tradeDate).filter(isIso).sort()[0] ?? null,
+    year: trades.length && /^\d{4}$/.test(y) ? { year: y, count: inYear.length, companies: new Set(inYear.map((t) => t.ticker)).size } : null,
+    lastFiling: last ? { date: last, names: [...new Set(trades.filter((t) => t.filedDate === last).map((t) => t.company))].slice(0, 2) } : null,
+  };
+}
+
+/**
+ * trades: the newest page of them (what the page lists). summary: about all of them; by default worked out from `trades`,
+ * which is right when that is the whole list.
+ */
+export function publicView(
+  p: ProfileData,
+  category: Category,
+  trades: ProfileTrade[],
+  updatedAt: Date,
+  now = new Date(),
+  summary: TradeSummary = tradeSummary(trades, now),
+) {
+  const holdings = p.holdings ?? [];
+  const positions = p.positions ?? [];
+  const counts = summary.counts;
 
   // One money figure: a fund's portfolio value first, a person's net worth first.
   const fund = category === 'hedge-fund' || category === 'investment-fund';
@@ -406,17 +449,10 @@ export function publicView(p: ProfileData, category: Category, trades: ProfileTr
   const figure = fund ? (value ?? worth) : (worth ?? value);
   const stats: { k: string; v: string; sub: string }[] = [];
   if (figure) stats.push({ k: figure.k, v: figure.m.value, sub: [figure.m.source, longDate(figure.m.asOf)].filter(Boolean).join(', ') });
-  if (trades.length) {
-    const thisYear = String(now.getUTCFullYear());
-    const year = trades.some((t) => t.tradeDate.startsWith(thisYear)) ? thisYear : trades[0].tradeDate.slice(0, 4);
-    const inYear = trades.filter((t) => t.tradeDate.startsWith(year));
-    if (/^\d{4}$/.test(year))
-      stats.push({ k: `TRADES IN ${year}`, v: String(inYear.length), sub: `${new Set(inYear.map((t) => t.ticker)).size} companies` });
-    const last = trades.map((t) => t.filedDate).filter(isIso).sort().at(-1);
-    if (last) {
-      const names = [...new Set(trades.filter((t) => t.filedDate === last).map((t) => t.company))].slice(0, 2);
-      stats.push({ k: 'LAST FILING', v: monthDay(last), sub: `${last.slice(0, 4)} · ${names.join(', ')}` });
-    }
+  if (summary.year) stats.push({ k: `TRADES IN ${summary.year.year}`, v: String(summary.year.count), sub: `${summary.year.companies} companies` });
+  if (summary.lastFiling) {
+    const { date, names } = summary.lastFiling;
+    stats.push({ k: 'LAST FILING', v: monthDay(date), sub: `${date.slice(0, 4)} · ${names.join(', ')}` });
   }
 
   const newest = trades[0];
@@ -472,7 +508,7 @@ export function publicView(p: ProfileData, category: Category, trades: ProfileTr
     topShare: holdings.length >= 3 ? Math.round(holdings.slice(0, 3).reduce((a, h) => a + h.weight, 0)) : null,
     tradeCounts: counts,
     freeTrades: trades.slice(0, 2).map(free),
-    tradesSince: trades.map((t) => t.tradeDate).filter(isIso).sort()[0] ?? null,
+    tradesSince: summary.since,
     positionCount: positions.length,
     freePosition: positions[0] ?? null,
     performance,
@@ -481,12 +517,14 @@ export function publicView(p: ProfileData, category: Category, trades: ProfileTr
   };
 }
 
-export function memberView(p: ProfileData, trades: ProfileTrade[]) {
+/** trades: the newest page; total: how many there are in all, so the page can offer the older ones. */
+export function memberView(p: ProfileData, trades: ProfileTrade[], total = trades.length) {
   return {
     signal: p.signal?.label ? p.signal : null,
     read: p.read?.body ?? null,
     holdings: p.holdings ?? [],
     trades,
+    tradesTotal: total,
     positions: p.positions ?? [],
     takes: Object.fromEntries((p.news ?? []).filter((n) => n.take).map((n) => [n.id, n.take])),
   };

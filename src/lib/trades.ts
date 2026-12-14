@@ -91,9 +91,28 @@ export function normalize(raw: unknown): Trade | { error: string } {
 
   // The same trade sent twice gets the same id, so it is stored once.
   const providerId = pick(item, ['id', 'trade_id', 'uuid', 'event_id']);
+  // With the provider's own id, a trade sent again with corrected values replaces the stored one.
   const fingerprint = providerId || [t.name, t.ticker, t.action, t.size, t.tradeDate, t.filingDate].join('|').toLowerCase();
-  const id = createHash('sha256').update(fingerprint).digest('hex').slice(0, 24);
-  return { id, ...t, raw: item };
+  return { id: idOf(fingerprint), ...t, raw: item };
+}
+
+/** Our id for a trade: from the provider's id, or from its fields when it came without one. */
+export const idOf = (fingerprint: string) => createHash('sha256').update(fingerprint).digest('hex').slice(0, 24);
+
+/**
+ * The stored ids a delete request can mean. A string is our id (as GET /api/trades lists it) or the provider's own id;
+ * an object is the trade as it was sent, so a trade sent without an id can be removed by sending it again.
+ */
+export function idsToDelete(entry: unknown): string[] {
+  if (typeof entry === 'string' || typeof entry === 'number') {
+    const s = String(entry).trim().slice(0, 500);
+    return s ? [...new Set([s, idOf(s)])] : [];
+  }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+  const providerId = pick(entry as Record<string, unknown>, ['id', 'trade_id', 'uuid', 'event_id']);
+  if (providerId) return idsToDelete(providerId);
+  const t = normalize(entry);
+  return 'error' in t ? [] : [t.id];
 }
 
 /** The token may come as "Authorization: Bearer …" or an X-Webhook-Secret / X-Webhook-Token / X-Api-Key header. */
