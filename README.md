@@ -24,16 +24,22 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `GET /api/billing/payments` | logged in | payment history |
 | `GET /api/trades?limit&offset&category&q&ticker` | members (or the provider's token) | the trade feed |
 | `GET /api/logos/NVDA.png` | anyone | a 96×96 logo tile for any ticker the website has no built-in logo for: fetched from Financial Modeling Prep the first time, then served from Postgres (404 = no logo; checked again after a week) |
-| `POST /api/trades` | provider's token | receive new trades |
+| `POST /api/trades` | provider's token | receive new trades; a trade sent again with its `id` and other values replaces the stored one |
+| `POST /api/trades/delete` `{ids: [...], trades: [...]}` | provider's token | remove trades: by our id (as `GET /api/trades` lists it) or the provider's own id, or by sending the trade as it was sent |
+| `DELETE /api/trades/:id` | provider's token | remove one trade by our id or the provider's |
 | `POST /api/profiles` | provider's token | add or update profiles of politicians, billionaires and funds (see below) |
 | `DELETE /api/profiles/:slug` | provider's token | remove a profile |
 | `GET /api/profiles?category` | anyone | list of profiles (slug, name, category, subtitle, aliases, last update), optionally of one category |
-| `GET /api/profiles/:slug` | anyone | one profile page: the free part for everyone, plus `member` (all holdings, every trade with our signal, our read and takes) for members and the provider's token, `null` otherwise |
+| `GET /api/profiles/:slug` | anyone | one profile page: the free part for everyone, plus `member` (all holdings, the newest 500 trades with our signal and `tradesTotal`, our read and takes) for members and the provider's token, `null` otherwise. Counts and stats cover every trade |
+| `GET /api/profiles/:slug/trades?offset=500` | members (or the provider's token) | older trades, 500 at a time, newest first; `next` is the offset of the next page or `null` |
 | `GET /api/profiles/:slug/history?section&limit&before` | members (or the provider's token) | what changed in the profile's holdings and trades, newest first (see below) |
 | `GET /api/profiles/:slug/history/:id` | members (or the provider's token) | one change, with the whole holdings list as it was after it |
+| `GET /api/swap/configs`, `/tokens`, `/quotation`, `/status`, `/solana/blockhash`; `POST /api/swap/swap` | anyone, through the website only | crypto swaps on the site's /swap page, through RocketX (see below) |
 | `GET /api/members/emails` | `MEMBERS_API_SECRET` | emails of everyone with an active membership (for sharing member files). The list is always current: remove access for anyone no longer on it |
 | `POST /api/stripe/webhook` | Stripe (signed) | keeps subscriptions and payments in sync |
 | `GET /api/health` | anyone | `{ ok: true }` if the API and database are up |
+
+**Crypto swaps (RocketX).** The website's /swap page lets anyone swap coins and tokens from their own wallet. This API passes the requests to RocketX with our partner key and sets our fee and payout addresses itself, so the browser can never see the key or change the fee. Settings (in `.env`): `ROCKETX_API_KEY` (from https://app.rocketx.exchange/partner; empty = swaps off), `ROCKETX_FEE_PERCENT` (default 1, at most 3), `ROCKETX_EVM_REFERRER` and `ROCKETX_SOLANA_REFERRER` (the wallets RocketX pays our fee share to on DEX routes; other routes are credited to the API key in the partner portal), and optionally `SOLANA_RPC_URL`. Requests only work through the website, are rate limited per visitor (120 a minute; 20 swaps per 10 minutes) and every parameter is checked. We never hold funds: visitors sign every swap in their own wallet.
 
 Access rule: the subscription status is `active` or `trialing`, **and** the paid period has not ended. A failed renewal (`past_due`), a cancellation that has run out, or an unpaid invoice locks the data again automatically.
 
@@ -98,6 +104,8 @@ The API's address is in the website's `netlify.toml` (the `/api/*` rule). Then *
 - **Webhook URL:** `https://api.yourdomain.com/api/trades`
 - **Secret token:** yes. Paste `TRADES_WEBHOOK_SECRET` into the provider's secure field only, never into chat or email. They send it as the header `Authorization: Bearer <token>` (`X-Webhook-Secret` and `X-Api-Key` work too).
 - **Format:** JSON, one trade or a list (`[...]` or `{ "trades": [...] }`). The fields used are name, ticker, action, size, trade date, filing date, and optionally id and category. Common alternative names (`symbol`, `transaction_date`, `filed_at`, …) are accepted, and the original item is kept as sent. The same trade sent twice is stored once.
+- **Corrections:** a trade with the provider's own `id`, sent again with different values (e.g. a fixed share count), replaces the stored one; the reply counts it under `updated`. A trade sent without an id is known by its fields, so a corrected copy is a new trade: delete the old one (below).
+- **Deleting:** `POST /api/trades/delete` with `{ "ids": ["<provider id or our id>", …] }` and/or `{ "trades": [<the trade as it was sent>, …] }` (up to 1,000). The reply has `deleted` and `notFound`. One at a time: `DELETE /api/trades/<id>`.
 
 To see what has arrived: `curl -H "Authorization: Bearer YOUR_TOKEN" "https://api.yourdomain.com/api/trades?limit=5"`.
 

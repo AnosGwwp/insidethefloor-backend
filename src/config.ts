@@ -22,6 +22,18 @@ export type Config = {
    * accounts and payments only work through the website, and the visitor's IP is taken from Netlify's header.
    */
   proxySecret: string;
+  /** Crypto swaps through RocketX (/api/swap). Empty API key = swaps off. */
+  rocketx: {
+    apiKey: string;
+    baseUrl: string;
+    /** Our fee on each swap, in percent (RocketX caps partner fees at 3%). */
+    feePercent: number;
+    /** Where RocketX pays our share of the fee on DEX routes (an EVM address, a Solana address). */
+    evmReferrer: string;
+    solanaReferrer: string;
+    /** A Solana RPC endpoint, only used to fetch a fresh blockhash before a Solana swap is signed. */
+    solanaRpcUrl: string;
+  };
 };
 
 const list = (s: string | undefined) =>
@@ -45,6 +57,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     tradesWebhookSecret: env.TRADES_WEBHOOK_SECRET || '',
     membersApiSecret: env.MEMBERS_API_SECRET || '',
     proxySecret: env.NETLIFY_PROXY_SECRET || '',
+    rocketx: {
+      apiKey: env.ROCKETX_API_KEY || '',
+      baseUrl: (env.ROCKETX_BASE_URL || 'https://api.rocketx.exchange').replace(/\/$/, ''),
+      feePercent: env.ROCKETX_FEE_PERCENT === undefined || env.ROCKETX_FEE_PERCENT === '' ? 1 : Number(env.ROCKETX_FEE_PERCENT),
+      evmReferrer: (env.ROCKETX_EVM_REFERRER || '').trim(),
+      solanaReferrer: (env.ROCKETX_SOLANA_REFERRER || '').trim(),
+      solanaRpcUrl: (env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com').trim(),
+    },
   };
 }
 
@@ -64,5 +84,11 @@ export function missingSettings(c: Config): string[] {
   if (c.proxySecret && c.proxySecret.length < 32) missing.push('NETLIFY_PROXY_SECRET (min 32 characters)');
   if (c.proxySecret && (c.proxySecret === c.tradesWebhookSecret || c.proxySecret === c.membersApiSecret))
     missing.push('NETLIFY_PROXY_SECRET (must differ from the other secrets)');
+  const rx = c.rocketx;
+  if (!Number.isFinite(rx.feePercent) || rx.feePercent < 0 || rx.feePercent > 3) missing.push('ROCKETX_FEE_PERCENT (a number from 0 to 3)');
+  if (rx.evmReferrer && !/^0x[0-9a-fA-F]{40}$/.test(rx.evmReferrer)) missing.push('ROCKETX_EVM_REFERRER (an 0x… address)');
+  if (rx.solanaReferrer && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(rx.solanaReferrer)) missing.push('ROCKETX_SOLANA_REFERRER (a Solana address)');
+  for (const [name, url] of [['ROCKETX_BASE_URL', rx.baseUrl], ['SOLANA_RPC_URL', rx.solanaRpcUrl]] as const)
+    if (!/^https:\/\//.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url)) missing.push(`${name} (an https:// address)`);
   return missing;
 }

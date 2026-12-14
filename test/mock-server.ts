@@ -28,6 +28,11 @@ const config = loadConfig({
   COOKIE_SECURE: 'false',
   // Set it to try the website signature locally (a small proxy must then sign /api/* like Netlify does).
   NETLIFY_PROXY_SECRET: process.env.NETLIFY_PROXY_SECRET || '',
+  // Swaps: point these at a fake RocketX to try the /swap page (off when ROCKETX_API_KEY is empty).
+  ROCKETX_API_KEY: process.env.ROCKETX_API_KEY || '',
+  ROCKETX_BASE_URL: process.env.ROCKETX_BASE_URL || '',
+  ROCKETX_EVM_REFERRER: process.env.ROCKETX_EVM_REFERRER || '',
+  SOLANA_RPC_URL: process.env.SOLANA_RPC_URL || '',
 });
 
 const now = () => Math.floor(Date.now() / 1000);
