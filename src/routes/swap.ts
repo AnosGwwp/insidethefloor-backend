@@ -20,6 +20,8 @@ import { RateLimiter } from '../lib/ratelimit.ts';
 const TIMEOUT_MS = 15_000;
 const MAX_REPLY = 5_000_000;
 const ID = /^[A-Za-z0-9._:-]{1,100}$/;
+// RocketX network ids are names such as "ethereum", "Base Chain" or "Manta Network (EVM)".
+const NETWORK = /^[A-Za-z0-9._:()-](?:[A-Za-z0-9._:() -]{0,98}[A-Za-z0-9._:()-])?$/;
 const TOKEN_ADDRESS = /^[A-Za-z0-9._:-]{0,128}$/;
 const ADDRESS = /^[A-Za-z0-9:._-]{20,128}$/;
 const AMOUNT = /^\d{1,20}(\.\d{1,18})?$/;
@@ -144,7 +146,7 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
 
   app.get('/quotation', async (c) => {
     const [fromToken, toToken, fromNetwork, toNetwork, amount] = ['fromToken', 'toToken', 'fromNetwork', 'toNetwork', 'amount'].map((n) => query(c, n));
-    if (!TOKEN_ADDRESS.test(fromToken) || !TOKEN_ADDRESS.test(toToken) || !ID.test(fromNetwork) || !ID.test(toNetwork))
+    if (!TOKEN_ADDRESS.test(fromToken) || !TOKEN_ADDRESS.test(toToken) || !NETWORK.test(fromNetwork) || !NETWORK.test(toNetwork))
       return fail(c, 400, 'Pick the coins to swap.');
     if (!AMOUNT.test(amount) || !(Number(amount) > 0)) return fail(c, 400, 'Enter an amount.');
     const params = new URLSearchParams({ fromToken: fromToken || 'undefined', fromNetwork, toToken: toToken || 'undefined', toNetwork, amount });
@@ -263,7 +265,7 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
     const network = query(c, 'network');
     const address = query(c, 'address');
     const token = query(c, 'token');
-    if (!ID.test(network)) return fail(c, 400, 'Pick a network.');
+    if (!NETWORK.test(network)) return fail(c, 400, 'Pick a network.');
     const conf = await cached('configs', 600, () => rocketx('/v1/configs'));
     const nets = isObj(conf.body) && Array.isArray(conf.body.supported_network) ? (conf.body.supported_network as unknown[]) : [];
     const net = nets.find((n): n is Record<string, unknown> => isObj(n) && n.id === network);

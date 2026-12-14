@@ -45,6 +45,7 @@ const fakeFetch: typeof fetch = async (input, init) => {
         { id: 'solana', chainId: '0x11', type: 'SOLANA', rpc_url: 'https://elsewhere.test/rpc' },
         { id: 'sneaky', chainId: '0x99', type: 'EVM', rpc_url: 'https://127.0.0.1/rpc' },
         { id: 'BTC', chainId: 'bitcoin', type: 'BITCOIN', rpc_url: null },
+        { id: 'Base Chain', chainId: '0x2105', type: 'EVM', rpc_url: 'https://eth.test/base' },
       ],
     });
   if (path === '/v1/tokens') return json(200, [{ id: 7, token_symbol: 'USDC' }]);
@@ -94,7 +95,7 @@ describe('swaps', () => {
 
   it('checks every parameter', async () => {
     const bad = [
-      '/api/swap/quotation?fromToken=&fromNetwork=eth%20x&toToken=&toNetwork=ethereum&amount=1',
+      '/api/swap/quotation?fromToken=&fromNetwork=eth%2Fx&toToken=&toNetwork=ethereum&amount=1',
       '/api/swap/quotation?fromToken=&fromNetwork=ethereum&toToken=&toNetwork=ethereum&amount=-1',
       '/api/swap/quotation?fromToken=&fromNetwork=ethereum&toToken=&toNetwork=ethereum&amount=1e9',
       '/api/swap/tokens?chainId=../../admin',
@@ -181,6 +182,17 @@ describe('wallet balances', () => {
     const spl = await site().get(`/api/swap/balance?network=solana&address=${SOL_REF}&token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`);
     assert.deepEqual(spl.body, { balance: '3000000', decimals: 6 });
     assert.ok(calls.every((x) => !x.url.startsWith('https://elsewhere.test')));
+  });
+
+  it('accepts network ids with spaces and brackets, like "Base Chain"', async () => {
+    const b = await site().get(`/api/swap/balance?network=${encodeURIComponent('Base Chain')}&address=${USER}&token=`);
+    assert.equal(b.status, 200);
+    assert.equal(b.body.decimals, 18);
+    const q = await site().get(`/api/swap/quotation?fromToken=&fromNetwork=${encodeURIComponent('Base Chain')}&toToken=&toNetwork=${encodeURIComponent('Manta Network (EVM)')}&amount=0.1`);
+    assert.equal(q.status, 200);
+    assert.match(calls.at(-1)!.url, /fromNetwork=Base\+Chain&.*toNetwork=Manta\+Network\+%28EVM%29/);
+    for (const bad of ['eth/../x', 'eth;x', 'eth\nx', 'two  spaces'.replace('  ', '\t'), 'a'.repeat(101)])
+      assert.equal((await site().get(`/api/swap/quotation?fromToken=&fromNetwork=${encodeURIComponent(bad)}&toToken=&toNetwork=ethereum&amount=1`)).status, 400, JSON.stringify(bad));
   });
 
   it('refuses bad input, other chains and internal node addresses', async () => {
