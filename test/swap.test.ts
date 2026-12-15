@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { loadConfig, missingSettings } from '../src/config.ts';
+import { MULTICALL3 } from '../src/lib/multicall.ts';
 import { safeRpcUrl } from '../src/routes/swap.ts';
 import { browser, setup } from './helpers.ts';
 
@@ -10,6 +11,18 @@ const KEY = 'rx-test-key-0123456789';
 const EVM_REF = '0x' + 'ab'.repeat(20);
 const SOL_REF = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 const USER = '0x' + '12'.repeat(20);
+const NVDA_MINT = 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh';
+const SPAM_MINT = 'Spam1111111111111111111111111111111111111111';
+
+/** aggregate3's reply: (bool success, bytes data)[]; null for a failed call. */
+function multicallReply(values: (bigint | null)[]) {
+  const w = (n: bigint | number) => BigInt(n).toString(16).padStart(64, '0');
+  const n = values.length;
+  let out = '0x' + w(0x20) + w(n);
+  for (let i = 0; i < n; i++) out += w(n * 32 + i * 128);
+  for (const v of values) out += v === null ? w(0) + w(0x40) + w(0) + w(0) : w(1) + w(0x40) + w(32) + w(v);
+  return out;
+}
 
 type Call = { url: string; method: string; headers: Record<string, string>; body: any };
 let t: Awaited<ReturnType<typeof setup>>;
@@ -28,16 +41,27 @@ const fakeFetch: typeof fetch = async (input, init) => {
   const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json', 'set-cookie': 'upstream=1' } });
   if (url.startsWith('https://solana.test')) {
     if (body?.method === 'getBalance') return json(200, { result: { value: 2_500_000_000 } });
+    const tokenAccount = (mint: string, amount: string, decimals: number) => ({ account: { data: { parsed: { info: { mint, tokenAmount: { amount, decimals } } } } } });
+    if (body?.method === 'getTokenAccountsByOwner' && body.params[1]?.programId?.startsWith('Tokenz'))
+      return json(200, { result: { value: [tokenAccount(NVDA_MINT, '50000000', 8)] } });
+    if (body?.method === 'getTokenAccountsByOwner' && body.params[1]?.programId)
+      return json(200, { result: { value: [tokenAccount('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', '3000000', 6), tokenAccount(SPAM_MINT, '999', 0), tokenAccount('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', '0', 6)] } });
     if (body?.method === 'getTokenAccountsByOwner')
       return json(200, { result: { value: [1, 2].map((n) => ({ account: { data: { parsed: { info: { tokenAmount: { amount: String(n * 1_000_000), decimals: 6 } } } } } })) } });
     return json(200, { result: { value: { blockhash: 'GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi', lastValidBlockHeight: 99 } } });
   }
-  if (url.startsWith('https://eth.test')) {
+  if (url.startsWith('https://dead.test')) return new Response('down', { status: 503 });
+  if (url.startsWith('https://eth.test') || url.startsWith('https://polygon-bor-rpc.publicnode.com')) {
     if (body?.method === 'eth_getBalance') return json(200, { result: '0xde0b6b3a7640000' }); // 1 ETH
     if (body?.method === 'eth_gasPrice') return json(200, { result: '0x3b9aca00' }); // 1 gwei
+    if (body?.method === 'eth_call' && body.params[0].to === MULTICALL3) {
+      const n = Number(BigInt('0x' + body.params[0].data.slice(10 + 64, 10 + 128)));
+      return json(200, { result: multicallReply(Array.from({ length: n }, (_, i) => (i === 0 ? 2n * 10n ** 18n : i === 1 ? 5_000_000n : i === 2 ? null : 0n))) });
+    }
     if (body?.method === 'eth_call') return json(200, { result: body.params[0].data === '0x313ce567' ? '0x6' : '0x' + (123_450_000n).toString(16).padStart(64, '0') });
     return json(200, { error: { message: 'no' } });
   }
+  if (url.startsWith('https://cg.test/api/v3/simple/price')) return json(200, { ethereum: { usd: 3000 }, 'usd-coin': { usd: 1 }, solana: { usd: 150 }, 'dai': { usd: 'x' } });
   if (url.startsWith('https://cg.test/')) {
     if (cgDown) return json(429, { status: { error_code: 429 } });
     return json(200, [
@@ -62,8 +86,21 @@ const fakeFetch: typeof fetch = async (input, init) => {
         { id: 'sneaky', chainId: '0x99', type: 'EVM', rpc_url: 'https://127.0.0.1/rpc' },
         { id: 'BTC', chainId: 'bitcoin', type: 'BITCOIN', rpc_url: null },
         { id: 'Base Chain', chainId: '0x2105', type: 'EVM', rpc_url: 'https://eth.test/base' },
+        { id: 'polygon', chainId: '0x89', type: 'EVM', rpc_url: 'https://dead.test/rpc' },
       ],
     });
+  if (path === '/v1/tokens' && url.includes('chainId=0x1&page=1'))
+    return json(200, [
+      { id: 1, token_symbol: 'ETH', is_native_token: 1, coin_id: 'ethereum', contract_address: '0x0000000000000000000000000000000000000000', token_decimals: 18, score: 9 },
+      { id: 2, token_symbol: 'USDC', coin_id: 'usd-coin', contract_address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', token_decimals: 6 },
+      { id: 3, token_symbol: 'DAI', coin_id: 'dai', contract_address: '0x6b175474e89094c44da98b954eedeac495271d0f', token_decimals: 18 },
+      { id: 4, token_symbol: 'ODD', contract_address: 'not-an-address', token_decimals: 18 },
+    ]);
+  if (path === '/v1/tokens' && url.includes('chainId=0x11&page=1'))
+    return json(200, [
+      { id: 10, token_symbol: 'SOL', is_native_token: 1, coin_id: 'solana', contract_address: '', token_decimals: 9 },
+      { id: 11, token_symbol: 'USDC', coin_id: 'usd-coin', contract_address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', token_decimals: 6 },
+    ]);
   if (path === '/v1/tokens') return json(200, [{ id: 7, token_symbol: 'USDC' }]);
   if (path === '/v1/quotation') return json(200, { quotes: [{ fromAmount: 1, toAmount: 2 }] });
   if (path === '/v1/swap') {
@@ -212,6 +249,14 @@ describe('wallet balances', () => {
       assert.equal((await site().get(`/api/swap/quotation?fromToken=&fromNetwork=${encodeURIComponent(bad)}&toToken=&toNetwork=ethereum&amount=1`)).status, 400, JSON.stringify(bad));
   });
 
+  it('falls back on a public node when the one RocketX names is down', async () => {
+    calls = [];
+    const b = await site().get(`/api/swap/balance?network=polygon&address=${USER}&token=`);
+    assert.equal(b.status, 200);
+    assert.equal(b.body.balance, '1000000000000000000');
+    assert.ok(calls.some((x) => x.url.startsWith('https://dead.test')) && calls.some((x) => x.url.startsWith('https://polygon-bor-rpc.publicnode.com')));
+  });
+
   it('refuses bad input, other chains and internal node addresses', async () => {
     for (const q of [
       `network=ethereum&address=0x123&token=`,
@@ -269,6 +314,54 @@ describe('tokenized stocks', () => {
       cgDown = false;
       await other.close();
     }
+  });
+});
+
+describe('wallet holdings', () => {
+  it('lists the popular coins an EVM wallet holds, with dollar values, in one call per chain', async () => {
+    calls = [];
+    const r = await site().get(`/api/swap/holdings?address=${USER}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(
+      r.body.holdings.map((h: any) => [h.network, h.token.token_symbol, h.balance, h.decimals, h.usd]),
+      [
+        ['ethereum', 'ETH', '2000000000000000000', 18, 6000],
+        ['ethereum', 'USDC', '5000000', 6, 5],
+      ],
+    );
+    assert.equal(r.body.partial, false);
+    assert.equal(Object.keys(r.body.holdings[0].token).includes('score'), false, 'only the token fields the page uses');
+    const node = calls.filter((x) => x.url.startsWith('https://eth.test'));
+    assert.equal(node.length, 1, 'one multicall for the chain');
+    assert.equal(node[0]!.body.params[0].to, MULTICALL3);
+    assert.ok(node.every((x) => !('x-api-key' in x.headers)));
+    assert.ok(!calls.some((x) => x.url.includes('127.0.0.1')), 'never an internal node');
+
+    const n = calls.length;
+    await site().get(`/api/swap/holdings?address=${USER.toUpperCase().replace('0X', '0x')}`);
+    assert.equal(calls.length, n, 'cached for a short while');
+  });
+
+  it('lists Solana coins and tokenized stocks RocketX can swap, leaving out unknown tokens', async () => {
+    cgDown = false;
+    await site().get('/api/swap/stocks');
+    calls = [];
+    const r = await site().get(`/api/swap/holdings?address=${SOL_REF}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(
+      r.body.holdings.map((h: any) => [h.token.token_symbol, h.balance, h.decimals, h.usd]),
+      [
+        ['SOL', '2500000000', 9, 375],
+        ['NVDAX', '50000000', 8, 60.75],
+        ['USDC', '3000000', 6, 3],
+      ],
+    );
+    assert.ok(calls.some((x) => x.url.includes(`keyword=${SPAM_MINT}`)), 'unknown coins are looked up');
+    assert.ok(calls.every((x) => !x.url.startsWith('https://elsewhere.test')), 'our own Solana node');
+  });
+
+  it('refuses bad addresses', async () => {
+    for (const a of ['', '0x123', 'not an address', '0x' + 'g'.repeat(40)]) assert.equal((await site().get(`/api/swap/holdings?address=${encodeURIComponent(a)}`)).status, 400, a);
   });
 });
 

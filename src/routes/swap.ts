@@ -17,6 +17,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { browserGuard, clientIp, fail, readJson, type AppEnv, type Deps } from '../context.ts';
 import { RateLimiter } from '../lib/ratelimit.ts';
+import { balancesCall, MULTICALL3, readBalances } from '../lib/multicall.ts';
 import { buildStocks, type Stock } from '../lib/stocks.ts';
 
 const TIMEOUT_MS = 15_000;
@@ -37,6 +38,23 @@ const SOL_RESERVE = 10_000_000n; // 0.01 SOL: fees plus rent for new token accou
 // The stock list is rebuilt every 10 minutes; if a rebuild fails, the last good one is served for up to 6 hours.
 const STOCKS_FRESH_MS = 10 * 60_000;
 const STOCKS_STALE_MS = 6 * 3_600_000;
+// EVM chains whose popular coins we check for "Your coins" (all have Multicall3 at the usual address).
+const HOLDING_CHAINS = new Set(['0x1', '0x38', '0x89', '0xa', '0xa4b1', '0xa86a', '0x2105', '0xe708', '0x64']);
+// Public nodes we fall back on when the one in RocketX's settings fails (some there have shut down).
+const BACKUP_RPC: Record<string, string> = {
+  '0x1': 'https://ethereum-rpc.publicnode.com',
+  '0x38': 'https://bsc-rpc.publicnode.com',
+  '0x89': 'https://polygon-bor-rpc.publicnode.com',
+  '0xa': 'https://optimism-rpc.publicnode.com',
+  '0xa4b1': 'https://arbitrum-one-rpc.publicnode.com',
+  '0xa86a': 'https://avalanche-c-chain-rpc.publicnode.com',
+  '0x2105': 'https://base-rpc.publicnode.com',
+  '0xe708': 'https://linea-rpc.publicnode.com',
+  '0x64': 'https://gnosis-rpc.publicnode.com',
+};
+const SPL_PROGRAMS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb']; // xStocks use Token-2022
+const COIN_ID = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const TOKEN_FIELDS = ['id', 'token_name', 'token_symbol', 'coin_id', 'icon_url', 'is_native_token', 'contract_address', 'token_decimals', 'chainId', 'network_id', 'walletless_enabled', 'buy_enabled', 'sell_enabled'];
 
 type Upstream = { status: number; body: unknown };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -343,6 +361,17 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
       return null;
     }
   }
+  /** Nodes for an EVM chain: RocketX's (if it is a public https host), then our backup. */
+  const evmNodes = (net: Record<string, unknown>) =>
+    [...new Set([safeRpcUrl(net.rpc_url), BACKUP_RPC[String(net.chainId ?? '').toLowerCase()] ?? null].filter((u): u is string => !!u))];
+  /** The same call on each node in turn, until one answers. */
+  async function rpcAny(urls: string[], method: string, params: unknown[]): Promise<unknown> {
+    for (const url of urls) {
+      const r = await rpc(url, method, params);
+      if (r !== null) return r;
+    }
+    return null;
+  }
   const hexInt = (v: unknown) => (typeof v === 'string' && /^0x[0-9a-fA-F]{1,64}$/.test(v) ? BigInt(v) : null);
 
   // What a wallet holds of one coin, read from the chain (RocketX's node for EVM chains, ours for Solana).
@@ -361,7 +390,8 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
     if (type !== 'EVM' && !isSol) return fail(c, 400, 'Balances are shown for EVM chains and Solana only.');
     if (type === 'EVM' ? !EVM_ADDRESS.test(address) || (token && !EVM_ADDRESS.test(token)) : !SOL_ADDRESS.test(address) || (token && !SOL_ADDRESS.test(token)))
       return fail(c, 400, 'Not a valid address.');
-    const url = isSol ? rx.solanaRpcUrl : safeRpcUrl(net.rpc_url);
+    const nodes = isSol ? [rx.solanaRpcUrl] : evmNodes(net);
+    const url = nodes[0];
     if (!url) return fail(c, 400, 'Balances are not available on this network.');
 
     const r = await cached(`balance:${network}:${address.toLowerCase()}:${token.toLowerCase()}`, 15, async (): Promise<Upstream> => {
@@ -392,21 +422,193 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
         return decimals === null ? none : ok(total, decimals);
       }
       if (!token) {
-        const [bal, price] = await Promise.all([rpc(url, 'eth_getBalance', [address, 'latest']), rpc(url, 'eth_gasPrice', [])]);
+        const [bal, price] = await Promise.all([rpcAny(nodes, 'eth_getBalance', [address, 'latest']), rpcAny(nodes, 'eth_gasPrice', [])]);
         const wei = hexInt(bal);
         const gas = hexInt(price) ?? 0n;
         return wei === null ? none : ok(wei, 18, gas * EVM_GAS_UNITS);
       }
       const owner = address.slice(2).toLowerCase().padStart(64, '0');
       const [bal, dec] = await Promise.all([
-        rpc(url, 'eth_call', [{ to: token, data: '0x70a08231' + owner }, 'latest']),
-        rpc(url, 'eth_call', [{ to: token, data: '0x313ce567' }, 'latest']),
+        rpcAny(nodes, 'eth_call', [{ to: token, data: '0x70a08231' + owner }, 'latest']),
+        rpcAny(nodes, 'eth_call', [{ to: token, data: '0x313ce567' }, 'latest']),
       ]);
       const units = hexInt(bal);
       const decimals = hexInt(dec);
       return units === null || decimals === null || decimals > 77n ? none : ok(units, Number(decimals));
     });
     if (r.status !== 200) return fail(c, 502, 'Could not read the balance right now.');
+    return c.json(r.body as object);
+  });
+
+  // ---- what a wallet holds, for "Your coins" at the top of the coin list ----
+  const holdingReads = new RateLimiter(15, 60_000);
+  const prices = new Map<string, { usd: number; until: number }>();
+
+  const tokenList = (body: unknown): Record<string, unknown>[] => {
+    const a = Array.isArray(body) ? body : isObj(body) ? (body.tokens ?? body.data ?? body.result) : null;
+    return Array.isArray(a) ? a.filter(isObj) : [];
+  };
+  /** RocketX's first page of coins on a chain: the same request, and cache, as the coin list in the browser. */
+  const popularTokens = async (chainId: string) => {
+    const params = new URLSearchParams({ chainId, page: '1', perPage: '100' });
+    const r = await cached(`tokens?${params}`, 600, () => rocketx(`/v1/tokens?${params}`));
+    return r.status === 200 ? tokenList(r.body) : [];
+  };
+  const pickFields = (t: Record<string, unknown>) => Object.fromEntries(TOKEN_FIELDS.filter((k) => k in t).map((k) => [k, t[k]]));
+  const decimalsOf = (t: Record<string, unknown>) => {
+    const d = Number(t.token_decimals);
+    return Number.isInteger(d) && d >= 0 && d <= 36 ? d : null;
+  };
+
+  type Holding = { network: string; chainId: string; token: Record<string, unknown>; balance: string; decimals: number; usd: number | null };
+
+  async function evmHoldings(nets: Record<string, unknown>[], owner: string): Promise<{ list: Holding[]; partial: boolean }> {
+    let partial = false;
+    const chains = nets.filter((n) => String(n.type ?? '').toUpperCase() === 'EVM' && HOLDING_CHAINS.has(String(n.chainId ?? '').toLowerCase()));
+    const found = await Promise.all(
+      chains.map(async (net): Promise<Holding[]> => {
+        const nodes = evmNodes(net);
+        if (!nodes.length) return [];
+        const chainId = String(net.chainId);
+        const tokens = await popularTokens(chainId);
+        const native = tokens.find((t) => t.is_native_token) ?? null;
+        const seen = new Set<string>();
+        const erc20 = tokens.filter((t) => {
+          const a = String(t.contract_address ?? '').toLowerCase();
+          if (t.is_native_token || !EVM_ADDRESS.test(a) || /^0x(0{40}|e{40})$/.test(a) || seen.has(a)) return false;
+          seen.add(a);
+          return decimalsOf(t) !== null;
+        }).slice(0, 120);
+        const asked = [...(native ? [null] : []), ...erc20.map((t) => String(t.contract_address))];
+        if (!asked.length) return [];
+        const call = [{ to: MULTICALL3, data: balancesCall(owner, asked) }, 'latest'];
+        let values: (bigint | null)[] | null = null;
+        for (const url of nodes) {
+          const reply = await rpc(url, 'eth_call', call);
+          values = typeof reply === 'string' ? readBalances(reply, asked.length) : null;
+          if (values) break;
+        }
+        if (!values) {
+          log('holdings', String(net.id), 'no node answered');
+          partial = true;
+          return [];
+        }
+        const out: Holding[] = [];
+        values.forEach((v, i) => {
+          if (!v) return;
+          const t = native ? (i === 0 ? native : erc20[i - 1]!) : erc20[i]!;
+          const decimals = t === native ? 18 : decimalsOf(t)!;
+          out.push({ network: String(net.id), chainId, token: pickFields(t), balance: v.toString(), decimals, usd: null });
+        });
+        return out;
+      }),
+    );
+    return { list: found.flat(), partial };
+  }
+
+  async function solanaHoldings(nets: Record<string, unknown>[], owner: string): Promise<{ list: Holding[]; partial: boolean }> {
+    const net = nets.find((n) => String(n.chainId ?? '').toLowerCase() === SOLANA_CHAIN);
+    if (!net) return { list: [], partial: false };
+    const [sol, ...accounts] = await Promise.all([
+      rpc(rx.solanaRpcUrl, 'getBalance', [owner, { commitment: 'confirmed' }]),
+      ...SPL_PROGRAMS.map((programId) => rpc(rx.solanaRpcUrl, 'getTokenAccountsByOwner', [owner, { programId }, { encoding: 'jsonParsed', commitment: 'confirmed' }])),
+    ]);
+    const partial = sol === null || accounts.some((a) => a === null);
+    const byMint = new Map<string, { units: bigint; decimals: number }>();
+    for (const a of accounts) {
+      if (!isObj(a) || !Array.isArray(a.value)) continue;
+      for (const acc of a.value as any[]) {
+        const info = acc?.account?.data?.parsed?.info;
+        const amt = info?.tokenAmount;
+        if (typeof info?.mint !== 'string' || !SOL_ADDRESS.test(info.mint) || typeof amt?.amount !== 'string' || !/^\d{1,40}$/.test(amt.amount)) continue;
+        if (typeof amt.decimals !== 'number' || amt.decimals < 0 || amt.decimals > 36) continue;
+        const units = BigInt(amt.amount);
+        if (!units) continue;
+        const prev = byMint.get(info.mint);
+        byMint.set(info.mint, { units: (prev?.units ?? 0n) + units, decimals: amt.decimals });
+      }
+    }
+    const chainId = String(net.chainId);
+    const popular = await popularTokens(chainId);
+    const known = new Map<string, Record<string, unknown>>();
+    const xs = await cached('tokens:xstocks', 6 * 3600, () => rocketx(`/v1/tokens?${new URLSearchParams({ keyword: 'xStock', chainId: SOLANA_CHAIN })}`));
+    for (const t of [...popular, ...(xs.status === 200 ? tokenList(xs.body) : [])]) if (typeof t.contract_address === 'string') known.set(t.contract_address, t);
+    // Coins RocketX lists beyond its first page: look the address up (a few per wallet; cached like the coin search).
+    const unknown = [...byMint.keys()].filter((m) => !known.has(m)).slice(0, 8);
+    await Promise.all(
+      unknown.map(async (mint) => {
+        const params = new URLSearchParams({ keyword: mint, chainId });
+        const r = await cached(`tokens?${params}`, 600, () => rocketx(`/v1/tokens?${params}`));
+        const t = r.status === 200 ? tokenList(r.body).find((x) => x.contract_address === mint) : undefined;
+        if (t) known.set(mint, t);
+      }),
+    );
+    const list: Holding[] = [];
+    const lamports = isObj(sol) && typeof sol.value === 'number' ? BigInt(Math.trunc(sol.value)) : 0n;
+    const native = popular.find((t) => t.is_native_token);
+    if (lamports > 0n && native) list.push({ network: String(net.id), chainId, token: pickFields(native), balance: lamports.toString(), decimals: 9, usd: null });
+    for (const [mint, h] of byMint) {
+      const t = known.get(mint);
+      if (t && !t.is_native_token) list.push({ network: String(net.id), chainId, token: pickFields(t), balance: h.units.toString(), decimals: h.decimals, usd: null });
+    }
+    return { list, partial };
+  }
+
+  /** Dollar prices by CoinGecko id, kept two minutes. Missing ids are left out. */
+  async function usdPrices(ids: string[]): Promise<Map<string, number>> {
+    const now = Date.now();
+    const want = [...new Set(ids.filter((id) => COIN_ID.test(id)))];
+    const missing = want.filter((id) => (prices.get(id)?.until ?? 0) <= now).slice(0, 200);
+    if (missing.length) {
+      const cg = config.coingecko;
+      try {
+        const res = await doFetch(`${cg.baseUrl}/simple/price?${new URLSearchParams({ ids: missing.join(','), vs_currencies: 'usd' })}`, {
+          headers: { accept: 'application/json', ...(cg.apiKey ? { 'x-cg-demo-api-key': cg.apiKey } : {}) },
+          redirect: 'error',
+          signal: AbortSignal.timeout(8_000),
+        });
+        const text = await res.text();
+        const body = res.ok && text.length < 1_000_000 ? (JSON.parse(text) as unknown) : null;
+        if (isObj(body)) {
+          if (prices.size > 5000) prices.clear();
+          for (const id of missing) {
+            const v = isObj(body[id]) ? Number((body[id] as Record<string, unknown>).usd) : NaN;
+            if (Number.isFinite(v) && v >= 0) prices.set(id, { usd: v, until: now + 120_000 });
+          }
+        } else log('coingecko', 'prices refused', res.status);
+      } catch (e) {
+        log('coingecko', 'prices unreachable', String(e));
+      }
+    }
+    return new Map(want.flatMap((id) => (prices.has(id) ? [[id, prices.get(id)!.usd] as [string, number]] : [])));
+  }
+
+  app.get('/holdings', async (c) => {
+    const address = query(c, 'address');
+    const evm = EVM_ADDRESS.test(address);
+    if (!evm && !SOL_ADDRESS.test(address)) return fail(c, 400, 'Not a valid address.');
+    const wait = holdingReads.hit(clientIp(c));
+    if (wait) {
+      c.header('Retry-After', String(wait));
+      return fail(c, 429, 'Too many requests. Please wait a moment.');
+    }
+    const r = await cached(`holdings:${evm ? address.toLowerCase() : address}`, 30, async (): Promise<Upstream> => {
+      const conf = await cached('configs', 600, () => rocketx('/v1/configs'));
+      const nets = (isObj(conf.body) && Array.isArray(conf.body.supported_network) ? (conf.body.supported_network as unknown[]) : []).filter(isObj);
+      if (!nets.length) return { status: 502, body: null };
+      const { list, partial } = evm ? await evmHoldings(nets, address) : await solanaHoldings(nets, address);
+      const stockPrice = new Map((stockList?.value.stocks ?? []).map((s) => [s.token.contract_address, s.price]));
+      const usd = await usdPrices(list.map((h) => String(h.token.coin_id ?? '')));
+      for (const h of list) {
+        const price = stockPrice.get(String(h.token.contract_address ?? '')) ?? usd.get(String(h.token.coin_id ?? ''));
+        if (price === undefined) continue;
+        const amount = Number(h.balance) / 10 ** h.decimals;
+        h.usd = Math.round(amount * price * 100) / 100;
+      }
+      list.sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1));
+      return { status: 200, body: { holdings: list.slice(0, 80), partial } };
+    });
+    if (r.status !== 200) return fail(c, 502, 'Could not read your wallet right now.');
     return c.json(r.body as object);
   });
 
