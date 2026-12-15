@@ -14,6 +14,7 @@ const USER = '0x' + '12'.repeat(20);
 type Call = { url: string; method: string; headers: Record<string, string>; body: any };
 let t: Awaited<ReturnType<typeof setup>>;
 let calls: Call[] = [];
+let cgDown = false;
 let swapReply: (body: any) => { status: number; body: unknown } = (body) => ({
   status: 200,
   body: { requestId: 'req-1', fromTokenInfo: { id: body.fromTokenId }, toTokenInfo: { id: body.toTokenId }, exchangeInfo: { exchange_type: 'DEX' }, swap: { depositAddress: '0x' + 'cd'.repeat(20), tx: { data: '0xdeadbeef', value: '0' } } },
@@ -37,7 +38,22 @@ const fakeFetch: typeof fetch = async (input, init) => {
     if (body?.method === 'eth_call') return json(200, { result: body.params[0].data === '0x313ce567' ? '0x6' : '0x' + (123_450_000n).toString(16).padStart(64, '0') });
     return json(200, { error: { message: 'no' } });
   }
+  if (url.startsWith('https://cg.test/')) {
+    if (cgDown) return json(429, { status: { error_code: 429 } });
+    return json(200, [
+      { id: 'nvidia-xstock', name: 'NVIDIA xStock', current_price: 121.5, price_change_percentage_24h_in_currency: -2.904, price_change_percentage_7d_in_currency: -6.78, total_volume: 6_700_000.4, image: 'https://cg.test/nvda.png', sparkline_in_7d: { price: Array.from({ length: 168 }, (_, i) => 120 + (i % 5)) } },
+      { id: 'apple-xstock', name: 'Apple xStock', current_price: 331, price_change_percentage_24h_in_currency: 0.5, total_volume: 7_400_000 },
+      { id: 'fake-xstock', name: 'Fake xStock', current_price: 1, total_volume: 9_999_999 },
+      { id: 'nothere-xstock', name: 'Not on RocketX xStock', current_price: 5, total_volume: 8_000_000 },
+    ]);
+  }
   const path = new URL(url).pathname;
+  if (path === '/v1/tokens' && url.includes('keyword=xStock'))
+    return json(200, [
+      { id: 40, token_symbol: 'NVDAX', token_name: 'NVIDIA xStock', coin_id: 'nvidia-xstock', enabled: 1, buy_enabled: 1, contract_address: 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh', token_decimals: 8, icon_url: 'javascript:alert(1)' },
+      { id: 41, token_symbol: 'AAPLX', token_name: 'Apple xStock', coin_id: 'apple-xstock', enabled: 1, buy_enabled: 1, contract_address: 'XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp', token_decimals: 8 },
+      { id: 42, token_symbol: 'FAKEX', token_name: 'Fake xStock', coin_id: 'fake-xstock', enabled: 1, contract_address: 'So11111111111111111111111111111111111111112', token_decimals: 8 },
+    ]);
   if (path === '/v1/configs')
     return json(200, {
       supported_network: [
@@ -64,6 +80,7 @@ const env = {
   ROCKETX_SOLANA_REFERRER: SOL_REF,
   ROCKETX_BASE_URL: 'https://rocketx.test',
   SOLANA_RPC_URL: 'https://solana.test/rpc',
+  COINGECKO_BASE_URL: 'https://cg.test/api/v3',
 };
 let app: ReturnType<typeof createApp>;
 before(async () => {
@@ -208,6 +225,49 @@ describe('wallet balances', () => {
       const r = await site().get(`/api/swap/balance?${q}`);
       assert.equal(r.status, 400, q);
       assert.ok(calls.every((x) => !x.url.includes('127.0.0.1')), 'never calls an internal address');
+    }
+  });
+});
+
+describe('tokenized stocks', () => {
+  it('lists xStocks RocketX can swap, with prices and the holders public profiles show', async () => {
+    const data = (o: object) => t.deps.sql.json(o as never);
+    await t.deps.sql`INSERT INTO profiles (slug, name, category, data, raw) VALUES
+      ('nancy-pelosi', 'Nancy Pelosi', 'politician', ${data({ holdings: [{ ticker: 'NVDA', weight: 20 }, { ticker: 'AAPL', weight: 10 }] })}, '{}'),
+      ('ken-griffin', 'Ken Griffin', 'hedge-fund', ${data({ holdings: [{ ticker: 'MSFT', weight: 5 }, { ticker: 'AAPL', weight: 4 }], positions: [{ ticker: 'nvda' }] })}, '{}')`;
+    calls = [];
+    const r = await site().get('/api/swap/stocks');
+    assert.equal(r.status, 200);
+    const { stocks } = r.body;
+    assert.deepEqual(stocks.map((s: any) => s.ticker), ['AAPL', 'NVDA'], 'only real xStocks on RocketX with a price, busiest first');
+    const nvda = stocks[1];
+    assert.equal(nvda.name, 'NVIDIA');
+    assert.equal(nvda.token.id, 40);
+    assert.equal(nvda.token.token_decimals, 8);
+    assert.equal(nvda.token.icon_url, 'https://cg.test/nvda.png', 'unsafe icon addresses are replaced');
+    assert.equal(nvda.d1, -2.9);
+    assert.equal(nvda.volume, 6_700_000);
+    assert.equal(nvda.spark.length, 42);
+    assert.deepEqual(nvda.holders.map((h: any) => h.slug).sort(), ['ken-griffin', 'nancy-pelosi']);
+    assert.equal(stocks[0].holderCount, 0, "a lower holding (members only) does not count");
+    assert.equal(stocks[0].d7, null);
+    assert.ok(calls.some((c) => c.url.startsWith('https://cg.test/api/v3/coins/markets?') && c.url.includes('category=xstocks-ecosystem')));
+    assert.ok(!JSON.stringify(r.body).includes(KEY));
+
+    calls = [];
+    await site().get('/api/swap/stocks');
+    assert.equal(calls.length, 0, 'the list is cached');
+  });
+
+  it('says so when prices cannot be loaded', async () => {
+    const other = await setup(env);
+    cgDown = true;
+    try {
+      const fresh = createApp({ ...other.deps, fetch: fakeFetch });
+      assert.equal((await browser(fresh).get('/api/swap/stocks')).status, 502);
+    } finally {
+      cgDown = false;
+      await other.close();
     }
   });
 });

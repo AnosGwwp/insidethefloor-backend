@@ -7,6 +7,7 @@
 //   GET  /api/swap/status?requestId&txId
 //   GET  /api/swap/solana/blockhash              a fresh blockhash, for signing a Solana swap
 //   GET  /api/swap/balance?network&address&token  what a wallet holds of one coin (EVM chains and Solana)
+//   GET  /api/swap/stocks                        tokenized stocks (xStocks on Solana): prices, who holds them
 //
 // Safety:
 // - The RocketX API key never leaves this server. The browser cannot set or change the fee or the payout address.
@@ -16,6 +17,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { browserGuard, clientIp, fail, readJson, type AppEnv, type Deps } from '../context.ts';
 import { RateLimiter } from '../lib/ratelimit.ts';
+import { buildStocks, type Stock } from '../lib/stocks.ts';
 
 const TIMEOUT_MS = 15_000;
 const MAX_REPLY = 5_000_000;
@@ -32,6 +34,9 @@ const SOL_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 // Kept back when "Max" is a chain's own coin, so the visitor can still pay the network fee.
 const EVM_GAS_UNITS = 1_000_000n; // × the current gas price: several times what a swap costs
 const SOL_RESERVE = 10_000_000n; // 0.01 SOL: fees plus rent for new token accounts
+// The stock list is rebuilt every 10 minutes; if a rebuild fails, the last good one is served for up to 6 hours.
+const STOCKS_FRESH_MS = 10 * 60_000;
+const STOCKS_STALE_MS = 6 * 3_600_000;
 
 type Upstream = { status: number; body: unknown };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -142,6 +147,87 @@ export function swapRoutes(deps: Deps & { fetch?: typeof fetch }) {
     if (!ID.test(chainId)) return fail(c, 400, 'Pick a network.');
     const params = new URLSearchParams(keyword ? { keyword, chainId } : { chainId, page: String(page), perPage: String(perPage) });
     return reply(c, await cached(`tokens?${params}`, 600, () => rocketx(`/v1/tokens?${params}`)));
+  });
+
+  // ---- tokenized stocks ----
+  type StockList = { stocks: Stock[]; updatedAt: string };
+  let stockList: { at: number; value: StockList } | null = null;
+  let stockLoad: Promise<StockList | null> | null = null;
+  let stockTried = 0; // after a failed rebuild, wait a minute before the next try
+
+  async function coingeckoXStocks(): Promise<unknown[] | null> {
+    const cg = config.coingecko;
+    const params = new URLSearchParams({
+      vs_currency: 'usd',
+      category: 'xstocks-ecosystem',
+      order: 'volume_desc',
+      per_page: '250',
+      page: '1',
+      sparkline: 'true',
+      price_change_percentage: '24h,7d',
+    });
+    try {
+      const res = await doFetch(`${cg.baseUrl}/coins/markets?${params}`, {
+        headers: { accept: 'application/json', ...(cg.apiKey ? { 'x-cg-demo-api-key': cg.apiKey } : {}) },
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const text = await res.text();
+      if (!res.ok || text.length > MAX_REPLY) {
+        log('coingecko', 'refused', res.status);
+        return null;
+      }
+      const body = JSON.parse(text) as unknown;
+      return Array.isArray(body) ? body : null;
+    } catch (e) {
+      log('coingecko', 'unreachable', String(e));
+      return null;
+    }
+  }
+
+  async function loadStocks(): Promise<StockList | null> {
+    const [tokens, coins, profiles] = await Promise.all([
+      cached('tokens:xstocks', 6 * 3600, () => rocketx(`/v1/tokens?${new URLSearchParams({ keyword: 'xStock', chainId: SOLANA_CHAIN })}`)),
+      coingeckoXStocks(),
+      // Only what each public profile page shows: its top holding and its first open bet.
+      deps.sql<{ slug: string; name: string; category: string; top: string | null; bet: string | null }[]>`
+        SELECT slug, name, category, data->'holdings'->0->>'ticker' AS top, data->'positions'->0->>'ticker' AS bet FROM profiles`.catch((e) => {
+        log('stocks', 'profiles unavailable', String(e));
+        return [];
+      }),
+    ]);
+    const list = tokens.status === 200 ? (Array.isArray(tokens.body) ? tokens.body : isObj(tokens.body) ? (tokens.body.tokens ?? tokens.body.data ?? tokens.body.result) : null) : null;
+    if (!Array.isArray(list) || !coins) return null;
+    const stocks = buildStocks(
+      list,
+      coins,
+      profiles.map((p) => ({ slug: p.slug, name: p.name, category: p.category, tickers: [p.top, p.bet] })),
+    );
+    return stocks.length ? { stocks, updatedAt: new Date().toISOString() } : null;
+  }
+
+  app.get('/stocks', async (c) => {
+    const now = Date.now();
+    if ((!stockList || now - stockList.at > STOCKS_FRESH_MS) && (stockLoad || now - stockTried > 60_000)) {
+      stockTried = now;
+      const load = (stockLoad ??= loadStocks()
+        .catch((e) => {
+          log('stocks', 'rebuild failed', String(e));
+          return null;
+        })
+        .then((v) => {
+          if (v) stockList = { at: Date.now(), value: v };
+          return v;
+        })
+        .finally(() => {
+          stockLoad = null;
+        }));
+      // With a usable older list, answer with it now; the refresh finishes in the background.
+      if (!stockList || now - stockList.at > STOCKS_STALE_MS) await load;
+    }
+    if (!stockList || Date.now() - stockList.at > STOCKS_STALE_MS) return fail(c, 502, 'Stock prices are not available right now. Please try again in a minute.');
+    c.header('Cache-Control', 'public, max-age=120');
+    return c.json(stockList.value);
   });
 
   app.get('/quotation', async (c) => {

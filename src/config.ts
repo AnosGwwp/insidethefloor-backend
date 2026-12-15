@@ -34,6 +34,8 @@ export type Config = {
     /** A Solana RPC endpoint, only used to fetch a fresh blockhash before a Solana swap is signed. */
     solanaRpcUrl: string;
   };
+  /** Prices for the tokenized stocks on /swap. Works without a key (rate limited); a free Demo key is steadier. */
+  coingecko: { apiKey: string; baseUrl: string };
 };
 
 const list = (s: string | undefined) =>
@@ -65,6 +67,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       solanaReferrer: (env.ROCKETX_SOLANA_REFERRER || '').trim(),
       solanaRpcUrl: (env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com').trim(),
     },
+    coingecko: {
+      apiKey: (env.COINGECKO_API_KEY || '').trim(),
+      baseUrl: (env.COINGECKO_BASE_URL || 'https://api.coingecko.com/api/v3').replace(/\/$/, ''),
+    },
   };
 }
 
@@ -88,7 +94,7 @@ export function missingSettings(c: Config): string[] {
   if (!Number.isFinite(rx.feePercent) || rx.feePercent < 0 || rx.feePercent > 3) missing.push('ROCKETX_FEE_PERCENT (a number from 0 to 3)');
   if (rx.evmReferrer && !/^0x[0-9a-fA-F]{40}$/.test(rx.evmReferrer)) missing.push('ROCKETX_EVM_REFERRER (an 0x… address)');
   if (rx.solanaReferrer && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(rx.solanaReferrer)) missing.push('ROCKETX_SOLANA_REFERRER (a Solana address)');
-  for (const [name, url] of [['ROCKETX_BASE_URL', rx.baseUrl], ['SOLANA_RPC_URL', rx.solanaRpcUrl]] as const)
+  for (const [name, url] of [['ROCKETX_BASE_URL', rx.baseUrl], ['SOLANA_RPC_URL', rx.solanaRpcUrl], ['COINGECKO_BASE_URL', c.coingecko.baseUrl]] as const)
     if (!/^https:\/\//.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url)) missing.push(`${name} (an https:// address)`);
   return missing;
 }
