@@ -7,6 +7,7 @@ import { authRoutes } from './routes/auth.ts';
 import { billingRoutes, stripeWebhookRoute } from './routes/billing.ts';
 import { logoRoutes } from './routes/logos.ts';
 import { memberRoutes } from './routes/members.ts';
+import { newsletterRoutes } from './routes/newsletter.ts';
 import { profileRoutes } from './routes/profiles.ts';
 import { swapRoutes } from './routes/swap.ts';
 import { tradeRoutes } from './routes/trades.ts';
@@ -38,6 +39,7 @@ export function createApp(deps: Deps & { fetch?: typeof fetch }) {
   app.route('/api/trades', tradeRoutes(deps));
   app.route('/api/profiles', profileRoutes(deps));
   app.route('/api/swap', swapRoutes(deps));
+  app.route('/api/newsletter', newsletterRoutes(deps));
 
   app.notFound((c) => c.json({ error: 'Not found.' }, 404));
   app.onError((err, c) => {

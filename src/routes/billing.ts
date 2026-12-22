@@ -42,7 +42,8 @@ export function billingRoutes(deps: Deps) {
       line_items: [{ price, quantity: 1 }],
       subscription_data: { metadata: { user_id: user.id } },
       allow_promotion_codes: true,
-      success_url: `${config.siteUrl}/account?checkout=success`,
+      // The welcome page ("You're in"): Telegram channels, and the yearly offer for monthly members.
+      success_url: `${config.siteUrl}/checkout?done=1&plan=${plan}`,
       cancel_url: `${config.siteUrl}/checkout?plan=${plan}&canceled=1`,
     });
     if (!session.url) return fail(c, 500, 'Stripe did not return a checkout page.');

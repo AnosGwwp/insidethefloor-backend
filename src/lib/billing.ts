@@ -101,8 +101,11 @@ export async function handleStripeEvent(sql: Sql, stripe: StripeClient, config: 
       const s = event.data.object;
       if (s.mode !== 'subscription' || !s.subscription) return true;
       const customerId = idOf(s.customer);
-      if (customerId && s.client_reference_id) await userIdFor(sql, customerId, s.client_reference_id);
+      const userId = customerId ? await userIdFor(sql, customerId, s.client_reference_id ?? undefined) : null;
       await syncSubscription(sql, stripe, config, idOf(s.subscription)!);
+      // The membership includes the monthly newsletter: put the member's email on the list.
+      if (userId)
+        await sql`INSERT INTO newsletter_subscribers (email) SELECT email FROM users WHERE id = ${userId} ON CONFLICT (email) DO NOTHING`;
       return true;
     }
     case 'customer.subscription.created':

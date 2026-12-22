@@ -106,6 +106,7 @@ describe('membership', () => {
     assert.equal(call.line_items![0]!.price, 'price_monthly');
     assert.equal(call.client_reference_id, userId);
     assert.equal(call.customer, 'cus_1');
+    assert.equal(call.success_url, `${SITE}/checkout?done=1&plan=monthly`);
     const [u] = await t.sql`SELECT stripe_customer_id FROM users WHERE id = ${userId}`;
     assert.equal(u!.stripe_customer_id, 'cus_1');
     // Second attempt reuses the same customer.
@@ -136,6 +137,8 @@ describe('membership', () => {
     assert.equal(me.subscription.status, 'active');
     assert.equal(me.subscription.plan, 'monthly');
     assert.equal((await b().get('/api/trades')).status, 200);
+    // The membership includes the monthly newsletter.
+    assert.equal((await t.sql`SELECT 1 FROM newsletter_subscribers WHERE email = 'pay@example.com'`).length, 1);
     // Already a member: no second checkout.
     assert.equal((await b().post('/api/billing/checkout', { plan: 'yearly' })).status, 409);
     assert.match((await b().post('/api/billing/portal')).body.url, /billing\.stripe\.com/);
