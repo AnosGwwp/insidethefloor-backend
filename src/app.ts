@@ -5,6 +5,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { loadUser, siteCheck, type AppEnv, type Deps } from './context.ts';
 import { authRoutes } from './routes/auth.ts';
 import { billingRoutes, stripeWebhookRoute } from './routes/billing.ts';
+import { dashboardRoutes } from './routes/dashboard.ts';
 import { logoRoutes } from './routes/logos.ts';
 import { memberRoutes } from './routes/members.ts';
 import { newsletterRoutes } from './routes/newsletter.ts';
@@ -40,6 +41,7 @@ export function createApp(deps: Deps & { fetch?: typeof fetch }) {
   app.route('/api/profiles', profileRoutes(deps));
   app.route('/api/swap', swapRoutes(deps));
   app.route('/api/newsletter', newsletterRoutes(deps));
+  app.route('/api/dashboard', dashboardRoutes(deps));
 
   app.notFound((c) => c.json({ error: 'Not found.' }, 404));
   app.onError((err, c) => {
