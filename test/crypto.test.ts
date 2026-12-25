@@ -211,4 +211,38 @@ describe('crypto payments (NOWPayments)', () => {
       await off.close();
     }
   });
+
+  it('in test mode (sandbox) offers crypto only to CRYPTO_TEST_EMAILS, and to nobody without it', async () => {
+    const SANDBOX = 'https://api-sandbox.nowpayments.io';
+    assert.equal(loadConfig({ NOWPAYMENTS_BASE_URL: SANDBOX }).nowpayments.sandbox, true);
+    assert.equal(loadConfig({}).nowpayments.sandbox, false);
+    // Same fake NOWPayments, reached at the sandbox address.
+    const sandboxFetch = ((input: string | URL | Request, init?: RequestInit) =>
+      fakeFetch(String(input).replace(SANDBOX, 'https://np.test'), init)) as typeof fetch;
+    const env = { NOWPAYMENTS_API_KEY: API_KEY, NOWPAYMENTS_IPN_SECRET: IPN_SECRET, NOWPAYMENTS_IPN_URL: IPN_URL, NOWPAYMENTS_BASE_URL: SANDBOX };
+
+    const gated = await setup({ ...env, CRYPTO_TEST_EMAILS: 'Tester@example.com, other@example.com' }, { fetch: sandboxFetch });
+    try {
+      const stranger = browser(gated.app);
+      await stranger.post('/api/auth/signup', { email: 'stranger@example.com', password: 'correct horse battery' });
+      assert.equal((await stranger.get('/api/billing/options')).body.crypto, null);
+      assert.equal((await stranger.post('/api/billing/crypto', { plan: 'monthly' })).status, 503);
+      const tester = browser(gated.app);
+      await tester.post('/api/auth/signup', { email: 'tester@example.com', password: 'correct horse battery' });
+      assert.deepEqual((await tester.get('/api/billing/options')).body.crypto, { prices: { yearly: 495, monthly: 52 } });
+      assert.equal((await tester.post('/api/billing/crypto', { plan: 'monthly' })).status, 200);
+    } finally {
+      await gated.close();
+    }
+
+    const open = await setup(env, { fetch: sandboxFetch });
+    try {
+      const b = browser(open.app);
+      await b.post('/api/auth/signup', { email: 'anyone@example.com', password: 'correct horse battery' });
+      assert.equal((await b.get('/api/billing/options')).body.crypto, null);
+      assert.equal((await b.post('/api/billing/crypto', { plan: 'yearly' })).status, 503);
+    } finally {
+      await open.close();
+    }
+  });
 });

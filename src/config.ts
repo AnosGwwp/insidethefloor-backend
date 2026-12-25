@@ -44,6 +44,11 @@ export type Config = {
     /** This API's public address for notifications, e.g. https://api.example.com/api/nowpayments/ipn */
     ipnUrl: string;
     baseUrl: string;
+    /** True when baseUrl is NOWPayments' sandbox (test payments, no real money). */
+    sandbox: boolean;
+    /** CRYPTO_TEST_EMAILS: when set, only these accounts are offered crypto. In the sandbox crypto is
+     * offered to nobody else, because a test payment would otherwise give anyone free access. */
+    testEmails: string[];
     /** What each plan costs in US dollars when paid with crypto (one period, no automatic renewal). */
     prices: Record<Plan, number>;
   };
@@ -87,6 +92,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       ipnSecret: (env.NOWPAYMENTS_IPN_SECRET || '').trim(),
       ipnUrl: (env.NOWPAYMENTS_IPN_URL || '').trim(),
       baseUrl: (env.NOWPAYMENTS_BASE_URL || 'https://api.nowpayments.io').replace(/\/$/, ''),
+      sandbox: /^https:\/\/api-sandbox\.nowpayments\.io(\/|$)/i.test((env.NOWPAYMENTS_BASE_URL || '').trim()),
+      testEmails: list(env.CRYPTO_TEST_EMAILS).map((e) => e.toLowerCase()),
       prices: {
         yearly: env.CRYPTO_PRICE_YEARLY_USD ? Number(env.CRYPTO_PRICE_YEARLY_USD) : 495,
         monthly: env.CRYPTO_PRICE_MONTHLY_USD ? Number(env.CRYPTO_PRICE_MONTHLY_USD) : 52,

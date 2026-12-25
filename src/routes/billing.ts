@@ -13,6 +13,11 @@ export function billingRoutes(deps: Deps & { fetch?: typeof fetch }) {
   const { sql, stripe, config, log } = deps;
   const doFetch = deps.fetch ?? fetch;
   const cryptoByUser = new RateLimiter(10, 60 * 60_000);
+  const np = config.nowpayments;
+  // Crypto is offered when a key is set. With CRYPTO_TEST_EMAILS only to those accounts; in the
+  // sandbox only to those accounts, so test payments can never hand out free memberships.
+  const cryptoFor = (email: string) =>
+    !!np.apiKey && (np.testEmails.length ? np.testEmails.includes(email.toLowerCase()) : !np.sandbox);
   const app = new Hono<AppEnv>();
   app.use(
     '*',
@@ -57,14 +62,14 @@ export function billingRoutes(deps: Deps & { fetch?: typeof fetch }) {
 
   // Which ways to pay are switched on, so the checkout only offers what works.
   app.get('/options', (c) =>
-    c.json({ card: !!config.prices.yearly, crypto: config.nowpayments.apiKey ? { prices: config.nowpayments.prices } : null }),
+    c.json({ card: !!config.prices.yearly, crypto: cryptoFor(c.get('user')!.email) ? { prices: np.prices } : null }),
   );
 
   // Crypto: one month or one year, paid once on NOWPayments' page. It does not renew by itself;
   // paying again while crypto access is still running adds the new period after it.
   app.post('/crypto', async (c) => {
     const user = c.get('user')!;
-    if (!config.nowpayments.apiKey) return fail(c, 503, 'Crypto payments are not set up yet.');
+    if (!cryptoFor(user.email)) return fail(c, 503, 'Crypto payments are not set up yet.');
     const body = await readJson(c);
     const plan: Plan = body.plan === 'monthly' ? 'monthly' : 'yearly';
     const sub = await currentSubscription(sql, user.id);

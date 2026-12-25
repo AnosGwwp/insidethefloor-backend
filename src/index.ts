@@ -19,6 +19,12 @@ if (!config.proxySecret)
       'per-visitor login limits can be dodged that way. Set it (and API_SIGNATURE_TOKEN on Netlify) before launch.',
   );
 
+if (config.nowpayments.apiKey && config.nowpayments.sandbox)
+  console.warn(
+    `NOWPayments TEST MODE (sandbox): no real money. Crypto is offered only to CRYPTO_TEST_EMAILS ` +
+      `(${config.nowpayments.testEmails.length} account(s)). Switch back to the live key before launch.`,
+  );
+
 const sql = connect(config.databaseUrl);
 await migrate(sql);
 

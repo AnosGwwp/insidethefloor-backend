@@ -77,7 +77,9 @@ Do this in **Test mode** first, then repeat in Live mode when you're ready.
 2. In the dashboard's settings, create an **API key** → `NOWPAYMENTS_API_KEY`.
 3. In the same settings, under **IPN** (instant payment notifications), generate the **IPN secret key** → `NOWPAYMENTS_IPN_SECRET`.
 4. Set `NOWPAYMENTS_IPN_URL=https://api.yourdomain.com/api/nowpayments/ipn` (this API's address, not the website's).
-5. Restart the API. Try one small real payment (or use NOWPayments' sandbox with `NOWPAYMENTS_BASE_URL=https://api-sandbox.nowpayments.io` and a sandbox key).
+5. Restart the API. Try one small real payment (or use NOWPayments' sandbox with `NOWPAYMENTS_BASE_URL=https://api-sandbox.nowpayments.io` and a sandbox key and IPN secret).
+
+**Test mode (sandbox).** With the sandbox address set, crypto is offered only to the accounts in `CRYPTO_TEST_EMAILS` (comma separated), and to nobody if it is empty, because a test payment grants real access on this site. The API prints a TEST MODE warning at start. `CRYPTO_TEST_EMAILS` also works with the live key, to let only a few accounts try crypto before everyone sees it.
 
 ### 3. Upload and start
 
