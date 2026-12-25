@@ -12,7 +12,7 @@ export const WEBHOOK_SECRET = 'whsec_test_secret';
 export const TRADES_SECRET = 'trades-secret-0123456789abcdef';
 export const MEMBERS_SECRET = 'members-secret-0123456789abcdef';
 
-export async function setup(env: Record<string, string> = {}) {
+export async function setup(env: Record<string, string> = {}, extra: { fetch?: typeof fetch } = {}) {
   const db = await PGlite.create();
   const port = 40000 + Math.floor(Math.random() * 20000);
   const server = new PGLiteSocketServer({ db, port, host: '127.0.0.1' });
@@ -68,7 +68,7 @@ export async function setup(env: Record<string, string> = {}) {
   };
 
   const logs: unknown[][] = [];
-  const deps = { sql, stripe, config, log: (...a: unknown[]) => logs.push(a) };
+  const deps = { sql, stripe, config, log: (...a: unknown[]) => logs.push(a), ...(extra.fetch ? { fetch: extra.fetch } : {}) };
   const app = createApp(deps);
 
   async function close() {

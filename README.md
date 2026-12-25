@@ -37,9 +37,13 @@ It runs as two Docker containers: Postgres (the database) and the API (Node 24 +
 | `GET /api/swap/configs`, `/tokens`, `/quotation`, `/status`, `/solana/blockhash`; `POST /api/swap/swap` | anyone, through the website only | crypto swaps on the site's /swap page, through RocketX (see below) |
 | `GET /api/members/emails` | `MEMBERS_API_SECRET` | emails of everyone with an active membership (for sharing member files). The list is always current: remove access for anyone no longer on it |
 | `POST /api/stripe/webhook` | Stripe (signed) | keeps subscriptions and payments in sync |
+| `POST /api/billing/crypto` | logged in, through the website | starts a crypto payment: returns a NOWPayments page for one month or one year |
+| `POST /api/nowpayments/ipn` | NOWPayments (signed) | payment status changes; access is granted once a payment is `finished` |
 | `GET /api/health` | anyone | `{ ok: true }` if the API and database are up |
 
 **Crypto swaps (RocketX).** The website's /swap page lets anyone swap coins and tokens from their own wallet. This API passes the requests to RocketX with our partner key and sets our fee and payout addresses itself, so the browser can never see the key or change the fee. Settings (in `.env`): `ROCKETX_API_KEY` (from https://app.rocketx.exchange/partner; empty = swaps off), `ROCKETX_FEE_PERCENT` (default 1, at most 3), `ROCKETX_EVM_REFERRER` and `ROCKETX_SOLANA_REFERRER` (the wallets RocketX pays our fee share to on DEX routes; other routes are credited to the API key in the partner portal), and optionally `SOLANA_RPC_URL`. Requests only work through the website, are rate limited per visitor (120 a minute; 20 swaps per 10 minutes) and every parameter is checked. We never hold funds: visitors sign every swap in their own wallet.
+
+**Crypto payments (NOWPayments).** Next to Stripe, members can pay with crypto on NOWPayments' hosted page (100+ coins). A crypto payment buys one month or one year (`CRYPTO_PRICE_MONTHLY_USD` / `CRYPTO_PRICE_YEARLY_USD`, default $52 / $495) and does **not** renew by itself: crypto cannot be charged again automatically. Paying again while crypto access is still running adds the new period after it. Each notification is checked against `NOWPAYMENTS_IPN_SECRET`, then the payment is fetched again from NOWPayments, and only a `finished` payment for the right order and amount grants access. It is stored as a subscription with `provider = 'crypto'`, so access, the account page and `/api/members/emails` treat it like a card membership. Someone with an active card membership cannot also buy crypto time.
 
 Access rule: the subscription status is `active` or `trialing`, **and** the paid period has not ended. A failed renewal (`past_due`), a cancellation that has run out, or an unpaid invoice locks the data again automatically.
 
@@ -66,6 +70,14 @@ Do this in **Test mode** first, then repeat in Live mode when you're ready.
    - Events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `invoice.voided`, `invoice.marked_uncollectible`
    - Copy the **Signing secret** (`whsec_…`).
 4. **Settings → Billing → Customer portal:** turn on cancelling, updating payment methods and invoice history, then save. This is the "Manage billing" button on the account page.
+
+### 2b. Set up NOWPayments (optional, for crypto)
+
+1. Sign up at https://account.nowpayments.io and add your **payout wallet** (where the coins you receive are sent).
+2. In the dashboard's settings, create an **API key** → `NOWPAYMENTS_API_KEY`.
+3. In the same settings, under **IPN** (instant payment notifications), generate the **IPN secret key** → `NOWPAYMENTS_IPN_SECRET`.
+4. Set `NOWPAYMENTS_IPN_URL=https://api.yourdomain.com/api/nowpayments/ipn` (this API's address, not the website's).
+5. Restart the API. Try one small real payment (or use NOWPayments' sandbox with `NOWPAYMENTS_BASE_URL=https://api-sandbox.nowpayments.io` and a sandbox key).
 
 ### 3. Upload and start
 

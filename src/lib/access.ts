@@ -8,6 +8,8 @@ export type SubscriptionRow = {
   current_period_end: Date | null;
   cancel_at_period_end: boolean;
   canceled_at: Date | null;
+  /** stripe | crypto */
+  provider: string;
 };
 
 const ACCESS_STATUSES = ['active', 'trialing'];
@@ -18,7 +20,7 @@ export const grantsAccess = (s: SubscriptionRow | null, now = new Date()) =>
 /** The subscription to show for a user: one that grants access if any, otherwise the most recent. */
 export async function currentSubscription(sql: Sql, userId: string): Promise<SubscriptionRow | null> {
   const rows = await sql<SubscriptionRow[]>`
-    SELECT id, status, plan, current_period_end, cancel_at_period_end, canceled_at
+    SELECT id, status, plan, current_period_end, cancel_at_period_end, canceled_at, provider
     FROM subscriptions WHERE user_id = ${userId}
     ORDER BY (status IN ('active', 'trialing') AND current_period_end > now()) DESC, created_at DESC
     LIMIT 1`;

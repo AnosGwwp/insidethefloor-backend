@@ -36,6 +36,17 @@ export type Config = {
   };
   /** Prices for the tokenized stocks on /swap. Works without a key (rate limited); a free Demo key is steadier. */
   coingecko: { apiKey: string; baseUrl: string };
+  /** Crypto payments through NOWPayments (/api/billing/crypto). Empty API key = crypto payments off. */
+  nowpayments: {
+    apiKey: string;
+    /** From the NOWPayments dashboard (Settings → Payments → IPN); signs the payment notifications. */
+    ipnSecret: string;
+    /** This API's public address for notifications, e.g. https://api.example.com/api/nowpayments/ipn */
+    ipnUrl: string;
+    baseUrl: string;
+    /** What each plan costs in US dollars when paid with crypto (one period, no automatic renewal). */
+    prices: Record<Plan, number>;
+  };
 };
 
 const list = (s: string | undefined) =>
@@ -71,6 +82,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       apiKey: (env.COINGECKO_API_KEY || '').trim(),
       baseUrl: (env.COINGECKO_BASE_URL || 'https://api.coingecko.com/api/v3').replace(/\/$/, ''),
     },
+    nowpayments: {
+      apiKey: (env.NOWPAYMENTS_API_KEY || '').trim(),
+      ipnSecret: (env.NOWPAYMENTS_IPN_SECRET || '').trim(),
+      ipnUrl: (env.NOWPAYMENTS_IPN_URL || '').trim(),
+      baseUrl: (env.NOWPAYMENTS_BASE_URL || 'https://api.nowpayments.io').replace(/\/$/, ''),
+      prices: {
+        yearly: env.CRYPTO_PRICE_YEARLY_USD ? Number(env.CRYPTO_PRICE_YEARLY_USD) : 495,
+        monthly: env.CRYPTO_PRICE_MONTHLY_USD ? Number(env.CRYPTO_PRICE_MONTHLY_USD) : 52,
+      },
+    },
   };
 }
 
@@ -94,7 +115,20 @@ export function missingSettings(c: Config): string[] {
   if (!Number.isFinite(rx.feePercent) || rx.feePercent < 0 || rx.feePercent > 3) missing.push('ROCKETX_FEE_PERCENT (a number from 0 to 3)');
   if (rx.evmReferrer && !/^0x[0-9a-fA-F]{40}$/.test(rx.evmReferrer)) missing.push('ROCKETX_EVM_REFERRER (an 0x… address)');
   if (rx.solanaReferrer && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(rx.solanaReferrer)) missing.push('ROCKETX_SOLANA_REFERRER (a Solana address)');
-  for (const [name, url] of [['ROCKETX_BASE_URL', rx.baseUrl], ['SOLANA_RPC_URL', rx.solanaRpcUrl], ['COINGECKO_BASE_URL', c.coingecko.baseUrl]] as const)
+  const np = c.nowpayments;
+  if (np.apiKey) {
+    if (!np.ipnSecret) missing.push('NOWPAYMENTS_IPN_SECRET (needed when NOWPAYMENTS_API_KEY is set)');
+    if (!np.ipnUrl) missing.push('NOWPAYMENTS_IPN_URL (needed when NOWPAYMENTS_API_KEY is set)');
+  }
+  for (const [name, n] of [['CRYPTO_PRICE_YEARLY_USD', np.prices.yearly], ['CRYPTO_PRICE_MONTHLY_USD', np.prices.monthly]] as const)
+    if (!Number.isFinite(n) || n < 1 || n > 100_000) missing.push(`${name} (a dollar amount)`);
+  for (const [name, url] of [
+    ['ROCKETX_BASE_URL', rx.baseUrl],
+    ['SOLANA_RPC_URL', rx.solanaRpcUrl],
+    ['COINGECKO_BASE_URL', c.coingecko.baseUrl],
+    ['NOWPAYMENTS_BASE_URL', np.baseUrl],
+    ...(np.ipnUrl ? ([['NOWPAYMENTS_IPN_URL', np.ipnUrl]] as const) : []),
+  ] as const)
     if (!/^https:\/\//.test(url) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url)) missing.push(`${name} (an https:// address)`);
   return missing;
 }

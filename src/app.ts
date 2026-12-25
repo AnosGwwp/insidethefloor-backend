@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
 import { loadUser, siteCheck, type AppEnv, type Deps } from './context.ts';
 import { authRoutes } from './routes/auth.ts';
-import { billingRoutes, stripeWebhookRoute } from './routes/billing.ts';
+import { billingRoutes, nowpaymentsIpnRoute, stripeWebhookRoute } from './routes/billing.ts';
 import { dashboardRoutes } from './routes/dashboard.ts';
 import { logoRoutes } from './routes/logos.ts';
 import { memberRoutes } from './routes/members.ts';
@@ -28,8 +28,9 @@ export function createApp(deps: Deps & { fetch?: typeof fetch }) {
     return c.json({ ok: true });
   });
 
-  // Called by Stripe and the data provider, not by browsers: no session cookie involved.
+  // Called by Stripe and NOWPayments, not by browsers: no session cookie involved.
   app.route('/api/stripe/webhook', stripeWebhookRoute(deps));
+  app.route('/api/nowpayments/ipn', nowpaymentsIpnRoute(deps));
   // Public images, no login involved (registered before the session lookup so they skip it).
   app.route('/api/logos', logoRoutes(deps));
 

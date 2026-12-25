@@ -52,6 +52,7 @@ export function authRoutes(deps: Deps) {
         plan: sub.plan,
         currentPeriodEnd: sub.current_period_end,
         cancelAtPeriodEnd: sub.cancel_at_period_end,
+        provider: sub.provider,
       },
     };
   }

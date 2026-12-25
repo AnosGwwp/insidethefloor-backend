@@ -33,6 +33,11 @@ const config = loadConfig({
   ROCKETX_BASE_URL: process.env.ROCKETX_BASE_URL || '',
   ROCKETX_EVM_REFERRER: process.env.ROCKETX_EVM_REFERRER || '',
   SOLANA_RPC_URL: process.env.SOLANA_RPC_URL || '',
+  // Crypto payments: point these at a fake NOWPayments to try them (off when NOWPAYMENTS_API_KEY is empty).
+  NOWPAYMENTS_API_KEY: process.env.NOWPAYMENTS_API_KEY || '',
+  NOWPAYMENTS_IPN_SECRET: process.env.NOWPAYMENTS_IPN_SECRET || '',
+  NOWPAYMENTS_IPN_URL: process.env.NOWPAYMENTS_IPN_URL || '',
+  NOWPAYMENTS_BASE_URL: process.env.NOWPAYMENTS_BASE_URL || '',
 });
 
 const now = () => Math.floor(Date.now() / 1000);
