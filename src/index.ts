@@ -21,8 +21,11 @@ if (!config.proxySecret)
 
 if (config.nowpayments.apiKey && config.nowpayments.sandbox)
   console.warn(
-    `NOWPayments TEST MODE (sandbox): no real money. Crypto is offered only to CRYPTO_TEST_EMAILS ` +
-      `(${config.nowpayments.testEmails.length} account(s)). Switch back to the live key before launch.`,
+    `NOWPayments TEST MODE (sandbox): no real money. Crypto is offered to ` +
+      (config.nowpayments.testEmails.includes('*')
+        ? 'EVERYONE (CRYPTO_TEST_EMAILS=*): anyone can get access with test coins. '
+        : `CRYPTO_TEST_EMAILS only (${config.nowpayments.testEmails.length} account(s)). `) +
+      'Switch back to the live key before launch.',
   );
 
 const sql = connect(config.databaseUrl);

@@ -14,10 +14,12 @@ export function billingRoutes(deps: Deps & { fetch?: typeof fetch }) {
   const doFetch = deps.fetch ?? fetch;
   const cryptoByUser = new RateLimiter(10, 60 * 60_000);
   const np = config.nowpayments;
-  // Crypto is offered when a key is set. With CRYPTO_TEST_EMAILS only to those accounts; in the
-  // sandbox only to those accounts, so test payments can never hand out free memberships.
+  // Crypto is offered when a key is set. With CRYPTO_TEST_EMAILS only to those accounts (`*` = everyone);
+  // in the sandbox only to those accounts, so test payments don't hand out free memberships by accident.
   const cryptoFor = (email: string) =>
-    !!np.apiKey && (np.testEmails.length ? np.testEmails.includes(email.toLowerCase()) : !np.sandbox);
+    !!np.apiKey &&
+    (np.testEmails.includes('*') ||
+      (np.testEmails.length ? np.testEmails.includes(email.toLowerCase()) : !np.sandbox));
   const app = new Hono<AppEnv>();
   app.use(
     '*',

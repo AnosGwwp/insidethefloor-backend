@@ -235,14 +235,24 @@ describe('crypto payments (NOWPayments)', () => {
       await gated.close();
     }
 
-    const open = await setup(env, { fetch: sandboxFetch });
+    const closed = await setup(env, { fetch: sandboxFetch });
     try {
-      const b = browser(open.app);
+      const b = browser(closed.app);
       await b.post('/api/auth/signup', { email: 'anyone@example.com', password: 'correct horse battery' });
       assert.equal((await b.get('/api/billing/options')).body.crypto, null);
       assert.equal((await b.post('/api/billing/crypto', { plan: 'yearly' })).status, 503);
     } finally {
-      await open.close();
+      await closed.close();
+    }
+
+    const everyone = await setup({ ...env, CRYPTO_TEST_EMAILS: '*' }, { fetch: sandboxFetch });
+    try {
+      const b = browser(everyone.app);
+      await b.post('/api/auth/signup', { email: 'anyone@example.com', password: 'correct horse battery' });
+      assert.notEqual((await b.get('/api/billing/options')).body.crypto, null);
+      assert.equal((await b.post('/api/billing/crypto', { plan: 'yearly' })).status, 200);
+    } finally {
+      await everyone.close();
     }
   });
 });

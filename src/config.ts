@@ -46,8 +46,8 @@ export type Config = {
     baseUrl: string;
     /** True when baseUrl is NOWPayments' sandbox (test payments, no real money). */
     sandbox: boolean;
-    /** CRYPTO_TEST_EMAILS: when set, only these accounts are offered crypto. In the sandbox crypto is
-     * offered to nobody else, because a test payment would otherwise give anyone free access. */
+    /** CRYPTO_TEST_EMAILS: when set, only these accounts are offered crypto; `*` means everyone. In the
+     * sandbox crypto is offered to nobody else, because a test payment gives real access here. */
     testEmails: string[];
     /** What each plan costs in US dollars when paid with crypto (one period, no automatic renewal). */
     prices: Record<Plan, number>;
